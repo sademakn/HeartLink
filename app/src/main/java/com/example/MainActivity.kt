@@ -7,8 +7,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.HearthLinkRoot
 import com.example.ui.IntercomViewModel
@@ -27,6 +30,15 @@ class MainActivity : ComponentActivity() {
             HearthLinkTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val viewModel: IntercomViewModel = viewModel()
+                    val exitRequested by viewModel.coordinator.exitRequested
+                        .collectAsStateWithLifecycle()
+
+                    LaunchedEffect(exitRequested) {
+                        if (exitRequested) {
+                            finishAndRemoveTask()
+                        }
+                    }
+
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val isExpanded = maxWidth >= 600.dp
                         HearthLinkRoot(

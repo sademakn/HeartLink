@@ -90,6 +90,9 @@ class CallCoordinator(
     private val _subscribedWatchers = MutableStateFlow<Set<String>>(emptySet())
     val subscribedWatchers: StateFlow<Set<String>> = _subscribedWatchers.asStateFlow()
 
+    private val _exitRequested = MutableStateFlow(false)
+    val exitRequested: StateFlow<Boolean> = _exitRequested.asStateFlow()
+
     private var activePeerIp: String = ""
     private var activePeerPort: Int = SignalingEngine.SIGNALING_PORT
     private var activeCallId: String = ""
@@ -116,6 +119,7 @@ class CallCoordinator(
     fun startLanStack() {
         if (isLanStackRunning) return
         isLanStackRunning = true
+        _exitRequested.value = false
         scope.launch {
             val id = repository.preferences.ensureDeviceIdentity()
             val myIp = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpAddress() }
@@ -134,7 +138,7 @@ class CallCoordinator(
         }
     }
 
-    fun shutdownApp() {
+    fun shutdownApp(stopServiceToo: Boolean = true) {
         isLanStackRunning = false
         stopRingtone()
         _isBabyStationArmed.value = false
@@ -151,7 +155,12 @@ class CallCoordinator(
 
         repository.nsdDiscovery.stop()
         repository.signalingEngine.stopServer()
-        IntercomForegroundService.stop(context)
+        if (stopServiceToo) {
+            IntercomForegroundService.stop(context)
+        } else {
+            IntercomForegroundService.dismissIncomingNotifications(context)
+        }
+        _exitRequested.value = true
     }
 
     fun updateIdentityNickname(nickname: String) {

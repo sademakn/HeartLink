@@ -210,8 +210,15 @@ class IntercomForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_SERVICE) {
+            (application as? HearthLinkApp)?.coordinator?.shutdownApp(stopServiceToo = false)
+            NotificationManagerCompat.from(this).cancel(NOTIF_ID_ALARM)
             updateWakeLock(false)
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -228,6 +235,16 @@ class IntercomForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val exitIntent = Intent(this, IntercomForegroundService::class.java).apply {
+            action = ACTION_STOP_SERVICE
+        }
+        val exitPi = PendingIntent.getService(
+            this,
+            200,
+            exitIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val statusText = if (isStationArmed) {
             "Baby Station Armed • Cry & Motion detection active"
         } else {
@@ -240,6 +257,11 @@ class IntercomForegroundService : Service() {
             .setContentText(statusText)
             .setOngoing(true)
             .setContentIntent(openPi)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Exit",
+                exitPi
+            )
             .build()
 
         startForegroundCompat(notification, isStationArmed)
