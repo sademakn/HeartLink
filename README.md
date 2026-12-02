@@ -108,6 +108,11 @@ Built following **MVVM + Clean Architecture**:
    ```
 4. Install on connected devices over USB/Wi-Fi and launch **HearthLink**.
 
+### Automated GitHub Release APKs
+This repository includes `.github/workflows/release-apk.yml`, which automatically builds and attaches a ready-to-install `.apk` whenever you publish a new **GitHub Release**:
+- **Zero-Config Default:** Automatically decodes `debug.keystore.base64` and attaches a signed, installable APK to your release.
+- **Custom Release Signing (Optional):** Add repository secrets `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` (`upload` key alias) in **Settings → Secrets and variables → Actions** to automatically produce a production-signed release APK.
+
 ---
 
 ## Permissions Explained
