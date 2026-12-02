@@ -1,0 +1,6 @@
+{
+  "name": "HearthLink",
+  "description": "100% offline serverless LAN home video intercom, Smart TV casting, and smart baby monitor over local Wi-Fi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

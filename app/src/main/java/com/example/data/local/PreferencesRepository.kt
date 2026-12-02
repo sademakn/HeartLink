@@ -1,0 +1,154 @@
+package com.example.data.local
+
+import android.content.Context
+import android.os.Build
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.model.BandwidthMode
+import com.example.core.model.DeviceRole
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.util.UUID
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "hearthlink_prefs")
+
+data class DeviceIdentity(
+    val uuid: String,
+    val nickname: String,
+    val role: DeviceRole,
+    val tvModeEnabled: Boolean,
+    val bandwidthMode: BandwidthMode
+)
+
+data class BabyMonitorConfig(
+    val motionSensitivity: Float = 0.55f,     // 0.0 (Low) .. 1.0 (High)
+    val soundThresholdDb: Float = -26f,       // -45 dBFS .. -10 dBFS
+    val cryDetectionEnabled: Boolean = true,
+    val lowLightBoost: Boolean = false,
+    val alertCooldownSec: Int = 15,
+    val alarmSoundOverride: Boolean = true
+)
+
+class PreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val DEVICE_UUID = stringPreferencesKey("device_uuid")
+        val NICKNAME = stringPreferencesKey("device_nickname")
+        val ROLE = stringPreferencesKey("device_role")
+        val TV_MODE = booleanPreferencesKey("tv_mode_enabled")
+        val BANDWIDTH_MODE = stringPreferencesKey("bandwidth_mode")
+
+        val MOTION_SENSITIVITY = floatPreferencesKey("motion_sensitivity")
+        val SOUND_THRESHOLD_DB = floatPreferencesKey("sound_threshold_db")
+        val CRY_DETECTION = booleanPreferencesKey("cry_detection_enabled")
+        val LOW_LIGHT_BOOST = booleanPreferencesKey("low_light_boost")
+        val ALERT_COOLDOWN_SEC = intPreferencesKey("alert_cooldown_sec")
+        val ALARM_SOUND_OVERRIDE = booleanPreferencesKey("alarm_sound_override")
+        val SUBSCRIBED_STATION_IDS = stringSetPreferencesKey("subscribed_station_ids")
+    }
+
+    val subscribedStationIdsFlow: Flow<Set<String>> = context.dataStore.data.map { prefs ->
+        prefs[Keys.SUBSCRIBED_STATION_IDS] ?: emptySet()
+    }
+
+    val identityFlow: Flow<DeviceIdentity> = context.dataStore.data.map { prefs ->
+        val uuid = prefs[Keys.DEVICE_UUID] ?: ""
+        val defaultName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Family Phone"
+        val nickname = prefs[Keys.NICKNAME] ?: defaultName
+        val roleName = prefs[Keys.ROLE] ?: DeviceRole.INTERCOM.name
+        val role = runCatching { DeviceRole.valueOf(roleName) }.getOrDefault(DeviceRole.INTERCOM)
+        val tvMode = prefs[Keys.TV_MODE] ?: false
+        val bwName = prefs[Keys.BANDWIDTH_MODE] ?: BandwidthMode.BALANCED_480P.name
+        val bw = runCatching { BandwidthMode.valueOf(bwName) }.getOrDefault(BandwidthMode.BALANCED_480P)
+        DeviceIdentity(
+            uuid = uuid,
+            nickname = nickname,
+            role = role,
+            tvModeEnabled = tvMode,
+            bandwidthMode = bw
+        )
+    }
+
+    val babyConfigFlow: Flow<BabyMonitorConfig> = context.dataStore.data.map { prefs ->
+        BabyMonitorConfig(
+            motionSensitivity = prefs[Keys.MOTION_SENSITIVITY] ?: 0.55f,
+            soundThresholdDb = prefs[Keys.SOUND_THRESHOLD_DB] ?: -26f,
+            cryDetectionEnabled = prefs[Keys.CRY_DETECTION] ?: true,
+            lowLightBoost = prefs[Keys.LOW_LIGHT_BOOST] ?: false,
+            alertCooldownSec = prefs[Keys.ALERT_COOLDOWN_SEC] ?: 15,
+            alarmSoundOverride = prefs[Keys.ALARM_SOUND_OVERRIDE] ?: true
+        )
+    }
+
+    suspend fun ensureDeviceIdentity(): DeviceIdentity {
+        val current = context.dataStore.data.first()
+        if (current[Keys.DEVICE_UUID].isNullOrBlank()) {
+            val generatedUuid = UUID.randomUUID().toString()
+            val defaultName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Family Phone"
+            context.dataStore.edit { prefs ->
+                prefs[Keys.DEVICE_UUID] = generatedUuid
+                if (prefs[Keys.NICKNAME].isNullOrBlank()) {
+                    prefs[Keys.NICKNAME] = defaultName
+                }
+            }
+        }
+        return identityFlow.first()
+    }
+
+    suspend fun updateNickname(nickname: String) {
+        val clean = nickname.trim().take(28)
+        if (clean.isEmpty()) return
+        context.dataStore.edit { it[Keys.NICKNAME] = clean }
+    }
+
+    suspend fun updateRole(role: DeviceRole) {
+        context.dataStore.edit { it[Keys.ROLE] = role.name }
+    }
+
+    suspend fun setTvModeEnabled(enabled: Boolean) {
+        context.dataStore.edit {
+            it[Keys.TV_MODE] = enabled
+            if (enabled) {
+                it[Keys.ROLE] = DeviceRole.TV_RECEIVER.name
+            } else if (it[Keys.ROLE] == DeviceRole.TV_RECEIVER.name) {
+                it[Keys.ROLE] = DeviceRole.INTERCOM.name
+            }
+        }
+    }
+
+    suspend fun setBandwidthMode(mode: BandwidthMode) {
+        context.dataStore.edit { it[Keys.BANDWIDTH_MODE] = mode.name }
+    }
+
+    suspend fun updateBabyConfig(transform: (BabyMonitorConfig) -> BabyMonitorConfig) {
+        val current = babyConfigFlow.first()
+        val updated = transform(current)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.MOTION_SENSITIVITY] = updated.motionSensitivity.coerceIn(0.1f, 1.0f)
+            prefs[Keys.SOUND_THRESHOLD_DB] = updated.soundThresholdDb.coerceIn(-45f, -10f)
+            prefs[Keys.CRY_DETECTION] = updated.cryDetectionEnabled
+            prefs[Keys.LOW_LIGHT_BOOST] = updated.lowLightBoost
+            prefs[Keys.ALERT_COOLDOWN_SEC] = updated.alertCooldownSec.coerceIn(5, 60)
+            prefs[Keys.ALARM_SOUND_OVERRIDE] = updated.alarmSoundOverride
+        }
+    }
+
+    suspend fun setStationSubscribed(stationId: String, subscribed: Boolean) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.SUBSCRIBED_STATION_IDS] ?: emptySet()
+            prefs[Keys.SUBSCRIBED_STATION_IDS] = if (subscribed) {
+                current + stationId
+            } else {
+                current - stationId
+            }
+        }
+    }
+}

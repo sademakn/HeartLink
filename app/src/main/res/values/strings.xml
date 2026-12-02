@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">HearthLink</string>
+    <string name="tab_intercom">Intercom</string>
+    <string name="tab_baby_monitor">Baby Monitor</string>
+    <string name="tab_station_setup">Baby Station</string>
+    <string name="notification_channel_service">HearthLink LAN Service</string>
+    <string name="notification_channel_calls">Incoming LAN Calls</string>
+    <string name="notification_channel_alarms">Baby Monitor Alarms</string>
+    <string name="btn_call_video">Video Call</string>
+    <string name="btn_call_audio">Audio</string>
+    <string name="btn_save_device">Save Device</string>
+    <string name="btn_manual_ip">Manual IP</string>
+    <string name="btn_send_to_tv">Send Video to TV</string>
+    <string name="btn_hold_to_talk">Hold to Talk</string>
+    <string name="btn_arm_station">Arm Baby Station</string>
+    <string name="btn_disarm_station">Disarm Station</string>
+    <string name="btn_blackout_mode">Blackout Screen</string>
+</resources>
