@@ -23,11 +23,13 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
       - name: Prepare signing keystore and build APK
         env:
@@ -39,17 +41,32 @@ jobs:
           mkdir -p dist
           TAG_SAFE="${RELEASE_TAG:-manual}"
 
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Building signed Release APK using repository keystore secrets..."
             echo "$KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/my-upload-key.jks"
             export KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
-            ./gradlew :app:assembleRelease --no-daemon
+            $GRADLE_CMD :app:assembleRelease --no-daemon
             APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
             cp "$APK_FILE" "dist/HearthLink-${TAG_SAFE}.apk"
           else
-            echo "No release keystore secrets configured; decoding debug.keystore.base64 and building installable APK..."
-            base64 -d debug.keystore.base64 > debug.keystore
-            ./gradlew :app:assembleDebug --no-daemon
+            if [ -f "debug.keystore.base64" ]; then
+              echo "Decoding debug.keystore.base64..."
+              base64 -d debug.keystore.base64 > debug.keystore
+            elif [ ! -f "debug.keystore" ]; then
+              echo "Generating temporary debug.keystore for CI build..."
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            $GRADLE_CMD :app:assembleDebug --no-daemon
             APK_FILE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
             cp "$APK_FILE" "dist/HearthLink-${TAG_SAFE}.apk"
           fi
