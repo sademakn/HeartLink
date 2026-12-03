@@ -109,9 +109,9 @@ Built following **MVVM + Clean Architecture**:
 4. Install on connected devices over USB/Wi-Fi and launch **HearthLink**.
 
 ### Automated GitHub Release APKs
-This repository includes `.github/workflows/release-apk.yml`, which automatically builds and attaches a ready-to-install `.apk` whenever you publish a new **GitHub Release**:
-- **Zero-Config Default:** Automatically decodes `debug.keystore.base64` and attaches a signed, installable APK to your release.
-- **Custom Release Signing (Optional):** Add repository secrets `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` (`upload` key alias) in **Settings → Secrets and variables → Actions** to automatically produce a production-signed release APK.
+This repository includes `.github/workflows/release-apk.yml`, which automatically builds, aligns (16 KB page-aligned), signs (**v1 + v2 + v3** APK Signature Schemes), and verifies a non-debuggable **Release APK** whenever you publish a new **GitHub Release**:
+- **Zero-Config Default:** Builds `:app:assembleRelease` (`debuggable=false`) with a valid release certificate (`2024–2045` UTCTime window) so any Android 7.0–16 device can install it directly. *(Uninstall any older debug/AI Studio build first if signatures differ.)*
+- **Consistent Production Keystore (Recommended):** Add repository secrets `KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD` (and optional `KEY_ALIAS` — auto-detected if omitted) in **Settings → Secrets and variables → Actions** so future releases update seamlessly in-place.
 
 ---
 

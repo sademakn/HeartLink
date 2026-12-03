@@ -73,7 +73,12 @@ android {
         "META-INF/DEPENDENCIES",
         "META-INF/LICENSE*",
         "META-INF/NOTICE*",
-        "META-INF/*.kotlin_module"
+        "META-INF/*.kotlin_module",
+        "META-INF/native-image/**",
+        "META-INF/gradle/incremental.annotation.processors",
+        "org/fusesource/jansi/**",
+        "com/google/auto/value/processor/**",
+        "google/protobuf/*.proto"
       )
     }
   }

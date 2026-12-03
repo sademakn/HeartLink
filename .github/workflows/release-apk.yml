@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Android APK
+    name: Build Signed Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -31,15 +31,18 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare signing keystore and build APK
+      - name: Build Release APK, Zipalign (16KB), Sign (v1+v2+v3), and Verify
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           mkdir -p dist
           TAG_SAFE="${RELEASE_TAG:-manual}"
+          OUT_APK="dist/HearthLink-${TAG_SAFE}.apk"
 
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
@@ -48,40 +51,155 @@ jobs:
             GRADLE_CMD="gradle"
           fi
 
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "Building signed Release APK using repository keystore secrets..."
-            echo "$KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/my-upload-key.jks"
-            export KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
+          # Always build a true non-debuggable Release APK via a temporary build keystore
+          # (compatible with app/build.gradle.kts keyAlias="upload"), then zipalign & sign cleanly with apksigner.
+          BUILD_KS="/tmp/build-temp.jks"
+          rm -f "$BUILD_KS"
+          keytool -genkeypair -noprompt \
+            -keystore "$BUILD_KS" \
+            -storepass "tempbuildpass123" \
+            -keypass "tempbuildpass123" \
+            -alias "upload" \
+            -keyalg RSA -keysize 2048 \
+            -startdate "2024/01/01 00:00:00" \
+            -validity 8000 \
+            -dname "CN=HearthLink Temp Build,O=HearthLink,C=US"
+
+          KEYSTORE_PATH="$BUILD_KS" \
+          STORE_PASSWORD="tempbuildpass123" \
+          KEY_PASSWORD="tempbuildpass123" \
             $GRADLE_CMD :app:assembleRelease --no-daemon
-            APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-            cp "$APK_FILE" "dist/HearthLink-${TAG_SAFE}.apk"
-          else
-            if [ -f "debug.keystore.base64" ]; then
-              echo "Decoding debug.keystore.base64..."
-              base64 -d debug.keystore.base64 > debug.keystore
-            elif [ ! -f "debug.keystore" ]; then
-              echo "Generating temporary debug.keystore for CI build..."
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
-            $GRADLE_CMD :app:assembleDebug --no-daemon
-            APK_FILE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-            cp "$APK_FILE" "dist/HearthLink-${TAG_SAFE}.apk"
+
+          RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$RAW_APK" ] || [ ! -f "$RAW_APK" ]; then
+            echo "ERROR: Release APK not found!"
+            exit 1
           fi
+
+          # Locate latest Android SDK build-tools
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+
+          # Select final release signing keystore
+          SIGN_KS="/tmp/release-sign.jks"
+          rm -f "$SIGN_KS"
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$SIGN_KS"
+            SIGN_STORE_PASS="$STORE_PASSWORD"
+            SIGN_KEY_PASS="$KEY_PASSWORD"
+            if [ -n "${KEY_ALIAS:-}" ]; then
+              SIGN_ALIAS="$KEY_ALIAS"
+            else
+              SIGN_ALIAS=$(LC_ALL=C keytool -list -keystore "$SIGN_KS" -storepass "$SIGN_STORE_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
+            fi
+            if [ -z "$SIGN_ALIAS" ]; then
+              echo "ERROR: Could not detect PrivateKeyEntry alias in KEYSTORE_BASE64. Set KEY_ALIAS secret."
+              exit 1
+            fi
+            SIGN_MODE="Production Keystore Secret (alias: $SIGN_ALIAS)"
+          else
+            # Fallback release cert with past notBefore (2024-01-01) and pre-2050 notAfter (UTCTime)
+            # to avoid clock-skew or GeneralizedTime certificate parser rejections on Android OEMs.
+            SIGN_ALIAS="hearthlink"
+            SIGN_STORE_PASS="hearthlink-release-store"
+            SIGN_KEY_PASS="hearthlink-release-store"
+            keytool -genkeypair -noprompt \
+              -keystore "$SIGN_KS" \
+              -storepass "$SIGN_STORE_PASS" \
+              -keypass "$SIGN_KEY_PASS" \
+              -alias "$SIGN_ALIAS" \
+              -keyalg RSA -keysize 2048 \
+              -startdate "2024/01/01 00:00:00" \
+              -validity 8000 \
+              -dname "CN=HearthLink Release,O=HearthLink,C=US"
+            SIGN_MODE="Fallback Release Certificate (no KEYSTORE_BASE64 secret configured)"
+          fi
+
+          # Strip prior Gradle signature metadata, zipalign FIRST (16KB page alignment), then sign with v1+v2+v3
+          UNSIGNED_APK="/tmp/app-unsigned.apk"
+          ALIGNED_APK="/tmp/app-aligned.apk"
+          cp "$RAW_APK" "$UNSIGNED_APK"
+          if command -v zip >/dev/null 2>&1; then
+            zip -qd "$UNSIGNED_APK" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" 2>/dev/null || true
+          fi
+
+          ZIPALIGN_HELP=$("$ZIPALIGN" 2>&1 || true)
+          if grep -q -- "-P <pagesize_kb>" <<< "$ZIPALIGN_HELP"; then
+            ZIPALIGN_FLAGS="-P 16"
+          else
+            ZIPALIGN_FLAGS="-p"
+          fi
+          "$ZIPALIGN" $ZIPALIGN_FLAGS -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+
+          export SIGN_STORE_PASS SIGN_KEY_PASS
+          "$APKSIGNER" sign \
+            --ks "$SIGN_KS" \
+            --ks-key-alias "$SIGN_ALIAS" \
+            --ks-pass "env:SIGN_STORE_PASS" \
+            --key-pass "env:SIGN_KEY_PASS" \
+            --min-sdk-version 24 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --v4-signing-enabled false \
+            --out "$OUT_APK" \
+            "$ALIGNED_APK"
+
+          # Mandatory verification gates before publishing
+          VERIFY_LOG="/tmp/apksigner-verify.log"
+          "$APKSIGNER" verify --min-sdk-version 21 --verbose --print-certs "$OUT_APK" > "$VERIFY_LOG" 2>&1
+          cat "$VERIFY_LOG"
+          grep -q "Verified using v1 scheme (JAR signing): true" "$VERIFY_LOG"
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" "$VERIFY_LOG"
+          grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" "$VERIFY_LOG"
+
+          "$ZIPALIGN" -c $ZIPALIGN_FLAGS -v 4 "$OUT_APK" > /dev/null
+          echo "zipalign verification passed ($ZIPALIGN_FLAGS)"
+
+          BADGING_LOG="/tmp/aapt2-badging.log"
+          "$AAPT2" dump badging "$OUT_APK" > "$BADGING_LOG"
+          if grep -q "application-debuggable" "$BADGING_LOG"; then
+            echo "ERROR: Refusing to publish debuggable APK!"
+            exit 1
+          fi
+          if grep -q "testOnly='true'" "$BADGING_LOG"; then
+            echo "ERROR: Refusing to publish testOnly APK!"
+            exit 1
+          fi
+
+          (cd dist && sha256sum "$(basename "$OUT_APK")" > "$(basename "$OUT_APK").sha256")
+          APK_SIZE=$(du -h "$OUT_APK" | cut -f1)
+          APK_SHA256=$(cut -d' ' -f1 "${OUT_APK}.sha256")
+
+          {
+            echo "### HearthLink Release APK Build Summary"
+            echo "- **Artifact:** \`$(basename "$OUT_APK")\` (\`$APK_SIZE\`)"
+            echo "- **SHA-256:** \`$APK_SHA256\`"
+            echo "- **Build Type:** Release (\`debuggable=false\`, 16KB page-aligned)"
+            echo "- **Signing Mode:** $SIGN_MODE"
+            echo "- **Signature Schemes Verified:** v1 (JAR), v2, v3"
+            if [ -z "${KEYSTORE_BASE64:-}" ]; then
+              echo ""
+              echo "> **Note:** Repository secrets \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\` are not set. A clean fallback release certificate was generated for this build. To allow in-place updates over previous releases without uninstalling first, configure those secrets in **Settings -> Secrets and variables -> Actions**."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          rm -f "$BUILD_KS" "$SIGN_KS" "$UNSIGNED_APK" "$ALIGNED_APK" "$VERIFY_LOG" "$BADGING_LOG"
           ls -lh dist/
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: HearthLink-APK
-          path: dist/*.apk
+          path: dist/*
 
       - name: Attach APK to GitHub Release
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.apk
+          files: dist/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
