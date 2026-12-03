@@ -153,7 +153,13 @@ object WebPortalHtml {
     <h1>Call with $safeHost</h1>
     <p>Join directly from iPhone, iPad, Mac, or PC browser on the same home Wi-Fi.</p>
     <div id="httpWarn" class="warn-box">
-      Your browser restricts camera/microphone over non-HTTPS local links. You can still use <b>Watch &amp; Listen (One-Way)</b> below!
+      <div>Your browser blocks camera/mic over plain <b>http://</b>. Switch to HearthLink's built-in local HTTPS link to unlock full video &amp; mic:</div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
+        <button class="btn-primary" style="flex:1;padding:10px 12px;" onclick="switchToHttps()">Open Secure HTTPS (:8443)</button>
+      </div>
+      <div style="margin-top:8px;font-size:11px;opacity:0.85;">
+        Or on Laptop Chrome HTTP: open <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code> and add <code id="originTip"></code>
+      </div>
     </div>
     <div>
       <label for="guestName">Your Name / Device</label>
@@ -199,7 +205,13 @@ object WebPortalHtml {
   let camEnabled = true;
   let currentMode = 'video';
 
+  function switchToHttps() {
+    location.href = 'https://' + location.hostname + ':8443' + location.pathname;
+  }
+
   async function initDevices() {
+    const originTip = document.getElementById('originTip');
+    if (originTip) originTip.textContent = location.origin;
     const hasMedia = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
     if (!hasMedia) {
       document.getElementById('httpWarn').style.display = 'block';
@@ -471,6 +483,16 @@ object WebPortalHtml {
     border-radius: 14px;
     font-weight: 600;
   }
+  .warn-box {
+    display: none;
+    font-size: 13px;
+    background: rgba(229, 139, 88, 0.12);
+    border: 1px solid rgba(229, 139, 88, 0.35);
+    color: #F9C3A3;
+    border-radius: 12px;
+    padding: 10px 12px;
+    line-height: 1.45;
+  }
   video {
     width: 100%;
     aspect-ratio: 4 / 3;
@@ -508,6 +530,10 @@ object WebPortalHtml {
     </div>
 
     <div id="alertBox" class="alert-banner"></div>
+    <div id="babyHttpWarn" class="warn-box">
+      <div>For Push-to-Talk microphone in a browser, switch to the built-in local HTTPS link:</div>
+      <button class="btn-primary" style="width:100%;margin-top:8px;padding:10px 12px;" onclick="location.href='https://'+location.hostname+':8443/baby'">Open Secure HTTPS (:8443)</button>
+    </div>
 
     <video id="nurseryVideo" autoplay playsinline></video>
 
@@ -575,12 +601,17 @@ object WebPortalHtml {
   }
 
   async function startWatch(withMic) {
+    if (withMic && !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+      document.getElementById('babyHttpWarn').style.display = 'block';
+      withMic = false;
+    }
     if (withMic && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       try {
         localMicStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         audioTrack = localMicStream.getAudioTracks()[0];
         if (audioTrack) audioTrack.enabled = false; // Muted by default!
       } catch (e) {
+        document.getElementById('babyHttpWarn').style.display = 'block';
         withMic = false;
       }
     } else {

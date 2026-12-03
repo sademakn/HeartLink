@@ -10,6 +10,7 @@ import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
@@ -71,6 +72,7 @@ class TvCastServer {
     companion object {
         private const val TAG = "WebPortalServer"
         const val TV_PORT = 8080
+        const val HTTPS_PORT = LanTlsProxy.DEFAULT_HTTPS_PORT
     }
 
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
@@ -78,6 +80,7 @@ class TvCastServer {
     private val webAdapter = moshi.adapter(WebPortalPacket::class.java)
     private val babyAdapter = moshi.adapter(BabyPortalBroadcast::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tlsProxy = LanTlsProxy(httpsPort = HTTPS_PORT, targetHttpPort = TV_PORT)
 
     private var server: EmbeddedServer<*, *>? = null
     @Volatile
@@ -110,8 +113,9 @@ class TvCastServer {
     )
     val webEvents: SharedFlow<WebPortalPacket> = _webEvents.asSharedFlow()
 
-    fun start(callerName: String, port: Int = TV_PORT) {
+    fun start(callerName: String, port: Int = TV_PORT, lanIp: String = "0.0.0.0") {
         hostDisplayName = callerName
+        tlsProxy.startOrUpdateIp(lanIp)
         if (server != null) return
         scope.launch {
             runCatching {
@@ -145,6 +149,18 @@ class TvCastServer {
                                 ContentType.Text.Html,
                                 HttpStatusCode.OK
                             )
+                        }
+                        get("/hearthlink.cer") {
+                            val der = tlsProxy.latestCertDer
+                            if (der != null) {
+                                call.respondBytes(
+                                    bytes = der,
+                                    contentType = ContentType("application", "pkix-cert"),
+                                    status = HttpStatusCode.OK
+                                )
+                            } else {
+                                call.respondText("Certificate initializing", status = HttpStatusCode.ServiceUnavailable)
+                            }
                         }
                         webSocket("/tv-ws") {
                             activeTvSession = this
@@ -216,6 +232,10 @@ class TvCastServer {
         hostDisplayName = name
     }
 
+    fun updateLanIp(lanIp: String) {
+        tlsProxy.startOrUpdateIp(lanIp)
+    }
+
     fun sendToTv(packet: TvSignalingPacket) {
         val session = activeTvSession ?: return
         val json = tvAdapter.toJson(packet)
@@ -239,6 +259,7 @@ class TvCastServer {
     }
 
     fun stop() {
+        tlsProxy.stop()
         runCatching { server?.stop(150, 400) }
         server = null
         activeTvSession = null

@@ -139,7 +139,7 @@ class CallCoordinator(
             val myIp = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpAddress() }
             _localIp.value = myIp
             repository.signalingEngine.startServer(SignalingEngine.SIGNALING_PORT)
-            tvCastServer.start(id.nickname, TvCastServer.TV_PORT)
+            tvCastServer.start(id.nickname, TvCastServer.TV_PORT, myIp)
             repository.nsdDiscovery.start(id.uuid, id.nickname, id.role, SignalingEngine.SIGNALING_PORT)
             IntercomForegroundService.startOrUpdate(context, isStationArmed = _isBabyStationArmed.value)
         }
@@ -147,7 +147,9 @@ class CallCoordinator(
 
     fun refreshNetwork() {
         scope.launch {
-            _localIp.value = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpAddress() }
+            val myIp = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpAddress() }
+            _localIp.value = myIp
+            tvCastServer.updateLanIp(myIp)
             repository.nsdDiscovery.refreshDiscovery()
             repository.refreshHeartbeats()
         }
@@ -488,8 +490,9 @@ class CallCoordinator(
     // --- Smart TV Video Mirroring ---
     fun startTvCast() {
         val active = _callState.value as? CallState.Active ?: return
-        _localIp.value = NetworkUtils.getLocalLanIpAddress()
-        tvCastServer.start(active.peer.nickname, TvCastServer.TV_PORT)
+        val myIp = NetworkUtils.getLocalLanIpAddress()
+        _localIp.value = myIp
+        tvCastServer.start(active.peer.nickname, TvCastServer.TV_PORT, myIp)
         _isTvCasting.value = true
     }
 

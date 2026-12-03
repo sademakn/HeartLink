@@ -135,6 +135,13 @@ fun WebLinkShareDialog(
                     }
                 }
 
+                Text(
+                    text = strings.webLinkSslHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier

@@ -146,8 +146,8 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun startTvCast() = coordinator.startTvCast()
     fun stopTvCast() = coordinator.stopTvCast()
     fun getTvCastUrl(): String = "http://${localIp.value}:${TvCastServer.TV_PORT}/tv"
-    fun getWebCallUrl(): String = "http://${localIp.value}:${TvCastServer.TV_PORT}/call"
-    fun getBabyWebUrl(): String = "http://${localIp.value}:${TvCastServer.TV_PORT}/baby"
+    fun getWebCallUrl(): String = "https://${localIp.value}:${TvCastServer.HTTPS_PORT}/call"
+    fun getBabyWebUrl(): String = "https://${localIp.value}:${TvCastServer.HTTPS_PORT}/baby"
 
     fun armBabyStation() = coordinator.armBabyStation()
     fun disarmBabyStation() = coordinator.disarmBabyStation()

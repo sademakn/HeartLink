@@ -148,7 +148,8 @@ data class AppStrings(
     val visionRadarTitle: String,
     val acousticSpectrumLabel: String,
     val insightsTitle: String,
-    val insightsAllQuiet: String
+    val insightsAllQuiet: String,
+    val webLinkSslHint: String
 )
 
 val StringsEn = AppStrings(
@@ -296,7 +297,8 @@ val StringsEn = AppStrings(
     visionRadarTitle = "4x4 Vision Motion Radar",
     acousticSpectrumLabel = "ML Acoustic Spectrum",
     insightsTitle = "Nursery Activity Pulse",
-    insightsAllQuiet = "Nursery calm • No recent cries or motion spikes"
+    insightsAllQuiet = "Nursery calm • No recent cries or motion spikes",
+    webLinkSslHint = "On first browser visit: tap Advanced → Proceed (100% private local Wi-Fi)."
 )
 
 val StringsFa = AppStrings(
@@ -444,7 +446,8 @@ val StringsFa = AppStrings(
     visionRadarTitle = "رادار بینایی حرکت (۴×۴)",
     acousticSpectrumLabel = "طیف صوتی و تشخیص هوشمند",
     insightsTitle = "خلاصه وضعیت اتاق کودک",
-    insightsAllQuiet = "اتاق آرام است • هیچ گریه یا حرکتی ثبت نشده"
+    insightsAllQuiet = "اتاق آرام است • هیچ گریه یا حرکتی ثبت نشده",
+    webLinkSslHint = "در اولین ورود در مرورگر، گزینه Advanced و سپس Proceed را بزنید (کاملاً آفلاین و امن)."
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

@@ -9,6 +9,8 @@ import android.graphics.Rect
 import android.graphics.YuvImage
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import com.example.core.model.VideoFilterMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -260,13 +262,15 @@ class LanVideoProcessor(
 }
 
 object VideoSnapshotHelper {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     fun captureOneFrame(
         context: Context,
         track: VideoTrack?,
         onResult: (Boolean, String?) -> Unit
     ) {
         if (track == null) {
-            onResult(false, null)
+            mainHandler.post { onResult(false, null) }
             return
         }
         val captured = AtomicBoolean(false)
@@ -275,7 +279,7 @@ object VideoSnapshotHelper {
             if (!captured.compareAndSet(false, true)) return@VideoSink
             runCatching { track.removeSink(sink) }
             val savedName = saveFrameAsJpeg(context, frame)
-            onResult(savedName != null, savedName)
+            mainHandler.post { onResult(savedName != null, savedName) }
         }
         track.addSink(sink)
     }
@@ -285,7 +289,9 @@ object VideoSnapshotHelper {
         return try {
             val w = i420.width
             val h = i420.height
-            val nv21 = ByteArray(w * h * 3 / 2)
+            val cw = (w + 1) / 2
+            val ch = (h + 1) / 2
+            val nv21 = ByteArray(w * h + cw * ch * 2)
             i420ToNv21(i420, nv21)
             val yuvImage = YuvImage(nv21, ImageFormat.NV21, w, h, null)
             val jpegOut = ByteArrayOutputStream()
@@ -352,8 +358,8 @@ object VideoSnapshotHelper {
                 out[pos++] = yBuf.get(row + x)
             }
         }
-        val ch = h / 2
-        val cw = w / 2
+        val ch = (h + 1) / 2
+        val cw = (w + 1) / 2
         for (y in 0 until ch) {
             val uRow = y * uStride
             val vRow = y * vStride
