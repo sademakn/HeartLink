@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.util.Log
 import com.example.core.model.BandwidthMode
+import com.example.core.model.VideoFilterMode
 import com.example.network.tv.TvSignalingPacket
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,6 +74,12 @@ class LanWebRtcManager(
 
     private val _remoteVideoTrack = MutableStateFlow<VideoTrack?>(null)
     val remoteVideoTrack: StateFlow<VideoTrack?> = _remoteVideoTrack.asStateFlow()
+
+    private val _videoFilterMode = MutableStateFlow(VideoFilterMode.NATURAL)
+    val videoFilterMode: StateFlow<VideoFilterMode> = _videoFilterMode.asStateFlow()
+
+    private var autoNightVisionEnabled: Boolean = true
+    private var videoProcessor: LanVideoProcessor? = null
 
     // Dedicated PeerConnection & VideoSource for forwarding remote video to Smart TV browser (receive-only, no audio)
     private var tvPeerConnection: PeerConnection? = null
@@ -213,7 +220,12 @@ class LanWebRtcManager(
 
         val videoSource = pcFactory.createVideoSource(capturer.isScreencast)
         localVideoSource = videoSource
-        capturer.initialize(textureHelper, context.applicationContext, videoSource.capturerObserver)
+        val processor = LanVideoProcessor(videoSource.capturerObserver).apply {
+            filterMode = _videoFilterMode.value
+            autoNightVision = autoNightVisionEnabled
+        }
+        videoProcessor = processor
+        capturer.initialize(textureHelper, context.applicationContext, processor)
         runCatching {
             capturer.startCapture(bandwidthMode.width, bandwidthMode.height, bandwidthMode.fps)
         }.onFailure {
@@ -345,6 +357,20 @@ class LanWebRtcManager(
         configureAudioRouting(on)
     }
 
+    fun setVideoFilterMode(mode: VideoFilterMode) {
+        _videoFilterMode.value = mode
+        videoProcessor?.filterMode = mode
+    }
+
+    fun setAutoNightVision(enabled: Boolean) {
+        autoNightVisionEnabled = enabled
+        videoProcessor?.autoNightVision = enabled
+    }
+
+    fun captureRemoteSnapshot(onResult: (Boolean, String?) -> Unit) {
+        VideoSnapshotHelper.captureOneFrame(context, _remoteVideoTrack.value, onResult)
+    }
+
     @Suppress("DEPRECATION")
     private fun configureAudioRouting(speakerOn: Boolean) {
         runCatching {
@@ -457,6 +483,7 @@ class LanWebRtcManager(
         localVideoSource = null
         runCatching { localAudioSource?.dispose() }
         localAudioSource = null
+        videoProcessor = null
         runCatching { peerConnection?.close() }
         runCatching { peerConnection?.dispose() }
         peerConnection = null

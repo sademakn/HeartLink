@@ -27,14 +27,23 @@ import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ChildCare
 import androidx.compose.material.icons.outlined.SettingsInputAntenna
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -48,40 +57,45 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.core.model.CallState
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.screens.ActiveCallScreen
 import com.example.ui.screens.BabyMonitorParentScreen
 import com.example.ui.screens.BabyStationScreen
 import com.example.ui.screens.IntercomScreen
+import com.example.ui.screens.SettingsSheet
 import com.example.ui.screens.TvReceiverScreen
 
 private enum class HearthTab(
     val route: String,
-    val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val testTag: String
 ) {
     INTERCOM(
         route = "intercom",
-        label = "Intercom",
         selectedIcon = Icons.Filled.Call,
         unselectedIcon = Icons.Outlined.Call,
         testTag = "nav_tab_intercom"
     ),
     BABY_MONITOR(
         route = "baby_monitor",
-        label = "Baby Monitor",
         selectedIcon = Icons.Filled.ChildCare,
         unselectedIcon = Icons.Outlined.ChildCare,
         testTag = "nav_tab_baby_monitor"
     ),
     STATION_SETUP(
         route = "station_setup",
-        label = "Station Setup",
         selectedIcon = Icons.Filled.SettingsInputAntenna,
         unselectedIcon = Icons.Outlined.SettingsInputAntenna,
         testTag = "nav_tab_station_setup"
-    )
+    );
+
+    fun title(strings: AppStrings): String = when (this) {
+        INTERCOM -> strings.tabIntercom
+        BABY_MONITOR -> strings.tabBabyMonitor
+        STATION_SETUP -> strings.tabStationSetup
+    }
 }
 
 @Composable
@@ -97,6 +111,7 @@ fun HearthLinkRoot(
     val isBlackout by viewModel.isBlackoutMode.collectAsStateWithLifecycle()
     val isTvCasting by viewModel.isTvCasting.collectAsStateWithLifecycle()
     val tvConnected by viewModel.tvConnected.collectAsStateWithLifecycle()
+    val webConnected by viewModel.webConnected.collectAsStateWithLifecycle()
     val parentTalking by viewModel.parentTalkingToStation.collectAsStateWithLifecycle()
     val localIp by viewModel.localIp.collectAsStateWithLifecycle()
     val subscribedStationIds by viewModel.subscribedStationIds.collectAsStateWithLifecycle()
@@ -106,16 +121,30 @@ fun HearthLinkRoot(
     val babyConfig by viewModel.babyConfig.collectAsStateWithLifecycle()
     val audioTelemetry by viewModel.audioTelemetry.collectAsStateWithLifecycle()
     val motionLevel by viewModel.motionLevel.collectAsStateWithLifecycle()
+    val motionHeatmap by viewModel.motionHeatmap.collectAsStateWithLifecycle()
+    val ambientBrightness by viewModel.ambientBrightness.collectAsStateWithLifecycle()
+    val lullabyMode by viewModel.lullabyMode.collectAsStateWithLifecycle()
+    val videoFilterMode by viewModel.videoFilterMode.collectAsStateWithLifecycle()
     val localVideoTrack by viewModel.localVideoTrack.collectAsStateWithLifecycle()
     val remoteVideoTrack by viewModel.remoteVideoTrack.collectAsStateWithLifecycle()
     val manualIpStatus by viewModel.manualIpStatus.collectAsStateWithLifecycle()
     val isPingingManualIp by viewModel.isPingingManualIp.collectAsStateWithLifecycle()
+
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showExitConfirmFromSettings by remember { mutableStateOf(false) }
 
     // Keep NavController hoisted permanently so tab state & bottom bar never unmount or vanish
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: HearthTab.INTERCOM.route
+
+    val triggerExit = {
+        viewModel.exitApp()
+        context.findHostActivity()?.finishAndRemoveTask()
+        Unit
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Main 3-Tab Shell (always pinned with weight(1f) + NavigationBar below)
@@ -132,9 +161,12 @@ fun HearthLinkRoot(
                     .fillMaxWidth()
             ) {
                 if (isExpandedWidth && !isBlackout) {
-                    NavigationRail {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
                         HearthTab.entries.forEach { tab ->
                             val selected = currentRoute == tab.route
+                            val tabTitle = tab.title(strings)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
@@ -151,10 +183,10 @@ fun HearthLinkRoot(
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
+                                        contentDescription = tabTitle
                                     )
                                 },
-                                label = { Text(tab.label) },
+                                label = { Text(tabTitle) },
                                 modifier = Modifier.testTag(tab.testTag)
                             )
                         }
@@ -186,6 +218,8 @@ fun HearthLinkRoot(
                             IntercomScreen(
                                 identity = identity,
                                 localIp = localIp,
+                                webCallUrl = viewModel.getWebCallUrl(),
+                                webConnected = webConnected,
                                 isBroadcasting = isBroadcasting,
                                 isScanning = isScanning,
                                 peers = peers,
@@ -193,7 +227,8 @@ fun HearthLinkRoot(
                                 isPingingManualIp = isPingingManualIp,
                                 onRefreshDiscovery = viewModel::refreshLanDiscovery,
                                 onUpdateNickname = viewModel::updateNickname,
-                                onEnableTvMode = { viewModel.setTvModeEnabled(true) },
+                                onSelectLanguage = viewModel::setLanguage,
+                                onOpenSettings = { showSettingsSheet = true },
                                 onConnectManualIp = viewModel::connectManualIp,
                                 onClearManualIpStatus = viewModel::clearManualIpStatus,
                                 onSaveDevice = viewModel::saveDevice,
@@ -201,10 +236,7 @@ fun HearthLinkRoot(
                                 onDeleteDevice = viewModel::deleteSavedDevice,
                                 onStartCall = viewModel::startIntercomCall,
                                 onConnectBabyFeed = viewModel::connectToBabyStation,
-                                onExitApp = {
-                                    viewModel.exitApp()
-                                    context.findHostActivity()?.finishAndRemoveTask()
-                                }
+                                onExitApp = triggerExit
                             )
                         }
 
@@ -224,10 +256,15 @@ fun HearthLinkRoot(
                                 isArmed = isArmed,
                                 isBlackoutMode = isBlackout,
                                 subscribedWatchersCount = subscribedWatchers.size,
+                                babyWebUrl = viewModel.getBabyWebUrl(),
+                                webConnected = webConnected,
                                 callState = callState,
                                 config = babyConfig,
                                 audioTelemetry = audioTelemetry,
                                 motionLevel = motionLevel,
+                                motionHeatmap = motionHeatmap,
+                                ambientBrightness = ambientBrightness,
+                                lullabyMode = lullabyMode,
                                 motionAnalyzer = viewModel.coordinator.motionAnalyzer,
                                 onArmStation = viewModel::armBabyStation,
                                 onDisarmStation = viewModel::disarmBabyStation,
@@ -236,6 +273,9 @@ fun HearthLinkRoot(
                                 onSoundThresholdChange = viewModel::updateSoundThresholdDb,
                                 onCryDetectionToggle = viewModel::setCryDetectionEnabled,
                                 onLowLightToggle = viewModel::setLowLightBoost,
+                                onCribRoiToggle = viewModel::setCribRoiFocus,
+                                onAutoLullabyToggle = viewModel::setAutoLullabyOnCry,
+                                onLullabyModeChange = viewModel::setLullabyMode,
                                 onCooldownChange = viewModel::setCooldownSec,
                                 onAlarmOverrideToggle = viewModel::setAlarmSoundOverride
                             )
@@ -245,11 +285,14 @@ fun HearthLinkRoot(
             }
 
             if (!isExpandedWidth && !isBlackout) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
                     windowInsets = WindowInsets.navigationBars
                 ) {
                     HearthTab.entries.forEach { tab ->
                         val selected = currentRoute == tab.route
+                        val tabTitle = tab.title(strings)
                         NavigationBarItem(
                             selected = selected,
                             onClick = {
@@ -266,15 +309,52 @@ fun HearthLinkRoot(
                             icon = {
                                 Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.label
+                                    contentDescription = tabTitle
                                 )
                             },
-                            label = { Text(tab.label) },
+                            label = { Text(tabTitle) },
                             modifier = Modifier.testTag(tab.testTag)
                         )
                     }
                 }
             }
+        }
+
+        if (showSettingsSheet) {
+            SettingsSheet(
+                identity = identity,
+                onDismiss = { showSettingsSheet = false },
+                onUpdateNickname = viewModel::updateNickname,
+                onSelectLanguage = viewModel::setLanguage,
+                onSelectTheme = viewModel::setThemeMode,
+                onSelectBandwidth = viewModel::setDefaultBandwidthMode,
+                onToggleTvMode = viewModel::setTvModeEnabled,
+                onRequestExit = { showExitConfirmFromSettings = true }
+            )
+        }
+
+        if (showExitConfirmFromSettings) {
+            AlertDialog(
+                onDismissRequest = { showExitConfirmFromSettings = false },
+                title = { Text(strings.exitConfirmTitle) },
+                text = { Text(strings.exitConfirmBody, style = MaterialTheme.typography.bodyMedium) },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showExitConfirmFromSettings = false
+                            triggerExit()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text(strings.exitConfirmBtn)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExitConfirmFromSettings = false }) {
+                        Text(strings.cancelBtn)
+                    }
+                }
+            )
         }
 
         // Dedicated Android TV Receiver Mode overlay
@@ -306,6 +386,7 @@ fun HearthLinkRoot(
                 tvConnected = tvConnected,
                 tvCastUrl = viewModel.getTvCastUrl(),
                 parentTalkingToStation = parentTalking,
+                videoFilterMode = videoFilterMode,
                 onAccept = viewModel::acceptIncomingCall,
                 onReject = viewModel::rejectIncomingCall,
                 onEndCall = viewModel::endCall,
@@ -316,6 +397,9 @@ fun HearthLinkRoot(
                 onSwitchCamera = viewModel::switchCamera,
                 onToggleSpeaker = viewModel::toggleSpeakerphone,
                 onSelectBandwidth = viewModel::setBandwidthMode,
+                onSelectVideoFilter = viewModel::setVideoFilterMode,
+                onCaptureSnapshot = viewModel::captureRemoteSnapshot,
+                onSendStationCommand = viewModel::sendStationCommand,
                 onStartTvCast = viewModel::startTvCast,
                 onStopTvCast = viewModel::stopTvCast
             )

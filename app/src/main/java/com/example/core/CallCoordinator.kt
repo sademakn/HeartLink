@@ -12,21 +12,28 @@ import android.os.VibratorManager
 import android.util.Log
 import com.example.babymonitor.CryDetectorEngine
 import com.example.babymonitor.MotionDetectorAnalyzer
+import com.example.babymonitor.SoothingAudioEngine
 import com.example.core.model.AlertEventEntity
 import com.example.core.model.AlertType
+import com.example.core.model.AppLanguage
+import com.example.core.model.AppThemeMode
 import com.example.core.model.BandwidthMode
 import com.example.core.model.CallState
 import com.example.core.model.DeviceRole
+import com.example.core.model.LullabyMode
 import com.example.core.model.PeerDevice
 import com.example.core.model.SignalingMessage
 import com.example.core.model.SignalingType
+import com.example.core.model.VideoFilterMode
 import com.example.data.local.BabyMonitorConfig
 import com.example.data.local.DeviceIdentity
 import com.example.data.repository.IntercomRepository
 import com.example.network.discovery.NetworkUtils
 import com.example.network.signaling.SignalingEngine
+import com.example.network.tv.BabyPortalBroadcast
 import com.example.network.tv.TvCastServer
 import com.example.network.tv.TvSignalingPacket
+import com.example.network.tv.WebPortalPacket
 import com.example.service.IntercomForegroundService
 import com.example.webrtc.LanWebRtcManager
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +104,11 @@ class CallCoordinator(
     private var activePeerPort: Int = SignalingEngine.SIGNALING_PORT
     private var activeCallId: String = ""
     private var activeRingtone: Ringtone? = null
+    private var incomingIsWebGuest: Boolean = false
+    private var isWebGuestSession: Boolean = false
+    private var isWebBabySession: Boolean = false
+
+    val soothingAudio = SoothingAudioEngine()
 
     val motionAnalyzer = MotionDetectorAnalyzer { score ->
         onStationAlertTriggered(
@@ -109,7 +121,9 @@ class CallCoordinator(
     init {
         observeSignaling()
         observeTvServer()
+        observeWebPortal()
         observeBabyConfig()
+        observeBabyTelemetryBroadcast()
         syncSubscriptionsOnDiscovery()
     }
 
@@ -125,6 +139,7 @@ class CallCoordinator(
             val myIp = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpAddress() }
             _localIp.value = myIp
             repository.signalingEngine.startServer(SignalingEngine.SIGNALING_PORT)
+            tvCastServer.start(id.nickname, TvCastServer.TV_PORT)
             repository.nsdDiscovery.start(id.uuid, id.nickname, id.role, SignalingEngine.SIGNALING_PORT)
             IntercomForegroundService.startOrUpdate(context, isStationArmed = _isBabyStationArmed.value)
         }
@@ -145,13 +160,18 @@ class CallCoordinator(
         _isBlackoutMode.value = false
         _subscribedWatchers.value = emptySet()
         cryDetector.stop()
+        soothingAudio.stop()
         motionAnalyzer.reset()
         stopTvCast()
+        tvCastServer.stop()
         webRtcManager.stopSession()
         _callState.value = CallState.Idle
         _parentTalkingToStation.value = false
         activePeerIp = ""
         activeCallId = ""
+        incomingIsWebGuest = false
+        isWebGuestSession = false
+        isWebBabySession = false
 
         repository.nsdDiscovery.stop()
         repository.signalingEngine.stopServer()
@@ -167,6 +187,7 @@ class CallCoordinator(
         scope.launch {
             repository.preferences.updateNickname(nickname)
             val updated = repository.preferences.identityFlow.first()
+            tvCastServer.updateHostName(updated.nickname)
             repository.nsdDiscovery.updateRegistration(updated.uuid, updated.nickname, updated.role)
         }
     }
@@ -176,6 +197,24 @@ class CallCoordinator(
             repository.preferences.setTvModeEnabled(enabled)
             val updated = repository.preferences.identityFlow.first()
             repository.nsdDiscovery.updateRegistration(updated.uuid, updated.nickname, updated.role)
+        }
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        scope.launch {
+            repository.preferences.setLanguage(language)
+        }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        scope.launch {
+            repository.preferences.setThemeMode(mode)
+        }
+    }
+
+    fun setDefaultBandwidthMode(mode: BandwidthMode) {
+        scope.launch {
+            repository.preferences.setBandwidthMode(mode)
         }
     }
 
@@ -226,6 +265,10 @@ class CallCoordinator(
             port = incoming.peerPort,
             isOnline = true
         )
+        val isWeb = incomingIsWebGuest || incoming.peerId == "web-guest"
+        incomingIsWebGuest = false
+        isWebGuestSession = isWeb
+        isWebBabySession = false
         activeCallId = incoming.callId
         activePeerIp = incoming.peerIp
         activePeerPort = incoming.peerPort
@@ -235,28 +278,32 @@ class CallCoordinator(
         val currentIdentity = identity.value
         val startMicMuted = currentIdentity.tvModeEnabled
         webRtcManager.startSession(
-            callbacks = createWebRtcCallbacks(incoming.callId, incoming.peerIp, incoming.peerPort),
+            callbacks = createWebRtcCallbacks(incoming.callId, incoming.peerIp, incoming.peerPort, isWebGuest = isWeb),
             isVideo = incoming.isVideo && !currentIdentity.tvModeEnabled,
             startMicMuted = startMicMuted,
             bandwidthMode = currentIdentity.bandwidthMode,
             preferSpeaker = true
         )
 
-        scope.launch {
-            val myIp = NetworkUtils.getLocalLanIpAddress()
-            repository.signalingEngine.sendMessage(
-                incoming.peerIp,
-                incoming.peerPort,
-                SignalingMessage(
-                    type = SignalingType.CALL_ACCEPT,
-                    senderId = currentIdentity.uuid,
-                    senderName = currentIdentity.nickname,
-                    senderIp = myIp,
-                    senderRole = currentIdentity.role.name,
-                    callId = incoming.callId,
-                    isVideo = incoming.isVideo
+        if (isWeb) {
+            tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_ACCEPTED"))
+        } else {
+            scope.launch {
+                val myIp = NetworkUtils.getLocalLanIpAddress()
+                repository.signalingEngine.sendMessage(
+                    incoming.peerIp,
+                    incoming.peerPort,
+                    SignalingMessage(
+                        type = SignalingType.CALL_ACCEPT,
+                        senderId = currentIdentity.uuid,
+                        senderName = currentIdentity.nickname,
+                        senderIp = myIp,
+                        senderRole = currentIdentity.role.name,
+                        callId = incoming.callId,
+                        isVideo = incoming.isVideo
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -264,19 +311,25 @@ class CallCoordinator(
         val incoming = _callState.value as? CallState.IncomingRinging ?: return
         stopRingtone()
         IntercomForegroundService.dismissIncomingNotifications(context)
-        scope.launch {
-            val id = identity.value
-            repository.signalingEngine.sendMessage(
-                incoming.peerIp,
-                incoming.peerPort,
-                SignalingMessage(
-                    type = SignalingType.CALL_REJECT,
-                    senderId = id.uuid,
-                    senderName = id.nickname,
-                    senderIp = NetworkUtils.getLocalLanIpAddress(),
-                    callId = incoming.callId
+        val isWeb = incomingIsWebGuest || incoming.peerId == "web-guest"
+        incomingIsWebGuest = false
+        if (isWeb) {
+            tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_REJECTED"))
+        } else {
+            scope.launch {
+                val id = identity.value
+                repository.signalingEngine.sendMessage(
+                    incoming.peerIp,
+                    incoming.peerPort,
+                    SignalingMessage(
+                        type = SignalingType.CALL_REJECT,
+                        senderId = id.uuid,
+                        senderName = id.nickname,
+                        senderIp = NetworkUtils.getLocalLanIpAddress(),
+                        callId = incoming.callId
+                    )
                 )
-            )
+            }
         }
         _callState.value = CallState.Idle
     }
@@ -286,13 +339,20 @@ class CallCoordinator(
         val peerIp = activePeerIp
         val peerPort = activePeerPort
         val callId = activeCallId
+        val wasWebSession = isWebGuestSession || isWebBabySession || incomingIsWebGuest
+
+        isWebGuestSession = false
+        isWebBabySession = false
+        incomingIsWebGuest = false
 
         stopTvCast()
         webRtcManager.stopSession()
         _callState.value = CallState.Idle
         _parentTalkingToStation.value = false
 
-        if (peerIp.isNotBlank() && callId.isNotBlank()) {
+        if (wasWebSession) {
+            tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_HANGUP"))
+        } else if (peerIp.isNotBlank() && callId.isNotBlank()) {
             scope.launch {
                 val id = identity.value
                 repository.signalingEngine.sendMessage(
@@ -393,6 +453,38 @@ class CallCoordinator(
         }
     }
 
+    fun setVideoFilterMode(mode: VideoFilterMode) {
+        webRtcManager.setVideoFilterMode(mode)
+    }
+
+    fun captureRemoteSnapshot(onResult: (Boolean, String?) -> Unit) {
+        webRtcManager.captureRemoteSnapshot(onResult)
+    }
+
+    fun setLullabyMode(mode: LullabyMode) {
+        soothingAudio.setMode(mode)
+    }
+
+    fun sendStationCommand(commandType: String, commandValue: String) {
+        if (activePeerIp.isBlank()) return
+        scope.launch {
+            val id = identity.value
+            repository.signalingEngine.sendMessage(
+                activePeerIp,
+                activePeerPort,
+                SignalingMessage(
+                    type = SignalingType.STATION_COMMAND,
+                    senderId = id.uuid,
+                    senderName = id.nickname,
+                    senderIp = NetworkUtils.getLocalLanIpAddress(),
+                    callId = activeCallId,
+                    commandType = commandType,
+                    commandValue = commandValue
+                )
+            )
+        }
+    }
+
     // --- Smart TV Video Mirroring ---
     fun startTvCast() {
         val active = _callState.value as? CallState.Active ?: return
@@ -403,7 +495,6 @@ class CallCoordinator(
 
     fun stopTvCast() {
         webRtcManager.stopTvVideoRelay()
-        tvCastServer.stop()
         _isTvCasting.value = false
     }
 
@@ -468,6 +559,7 @@ class CallCoordinator(
         _isBlackoutMode.value = false
         _subscribedWatchers.value = emptySet()
         cryDetector.stop()
+        soothingAudio.stop()
         motionAnalyzer.reset()
         scope.launch {
             val targetRole = if (identity.value.tvModeEnabled) DeviceRole.TV_RECEIVER else DeviceRole.INTERCOM
@@ -494,10 +586,19 @@ class CallCoordinator(
                 )
             },
             onSoundPeakDetected = { db ->
+                if (soothingAudio.mode.value == LullabyMode.OFF) {
+                    onStationAlertTriggered(
+                        type = AlertType.SOUND_PEAK,
+                        confidence = ((db + 60f) / 60f).coerceIn(0f, 1f),
+                        message = "Loud nursery sound (${db.toInt()} dBFS)"
+                    )
+                }
+            },
+            onCoughDetected = { label, confidence ->
                 onStationAlertTriggered(
-                    type = AlertType.SOUND_PEAK,
-                    confidence = ((db + 60f) / 60f).coerceIn(0f, 1f),
-                    message = "Loud nursery sound (${db.toInt()} dBFS)"
+                    type = AlertType.COUGH_DETECTED,
+                    confidence = confidence,
+                    message = "Cough/sneeze detected ($label, ${(confidence * 100).toInt()}%)"
                 )
             }
         )
@@ -505,6 +606,9 @@ class CallCoordinator(
 
     private fun onStationAlertTriggered(type: AlertType, confidence: Float, message: String) {
         if (!_isBabyStationArmed.value) return
+        if (type == AlertType.BABY_CRY && babyConfig.value.autoLullabyOnCry && soothingAudio.mode.value == LullabyMode.OFF) {
+            soothingAudio.setMode(LullabyMode.PINK_NOISE)
+        }
         scope.launch {
             val id = identity.value
             val myIp = NetworkUtils.getLocalLanIpAddress()
@@ -533,6 +637,18 @@ class CallCoordinator(
             targets.forEach { peer ->
                 repository.signalingEngine.sendMessage(peer.ipAddress, peer.port, alarmMsg)
             }
+            // Broadcast alert to connected web Baby Monitor viewers
+            tvCastServer.broadcastToBabyViewers(
+                BabyPortalBroadcast(
+                    type = "BABY_ALERT",
+                    motion = motionAnalyzer.motionLevel.value,
+                    db = cryDetector.telemetry.value.decibelsDb,
+                    label = cryDetector.telemetry.value.topLabel,
+                    armed = true,
+                    alertType = type.name,
+                    message = message
+                )
+            )
         }
     }
 
@@ -541,9 +657,11 @@ class CallCoordinator(
             babyConfig.collect { cfg ->
                 motionAnalyzer.sensitivity = cfg.motionSensitivity
                 motionAnalyzer.cooldownMs = cfg.alertCooldownSec * 1000L
+                motionAnalyzer.roiFocusCenter = cfg.cribRoiFocus
                 cryDetector.soundThresholdDb = cfg.soundThresholdDb
                 cryDetector.cryDetectionEnabled = cfg.cryDetectionEnabled
                 cryDetector.cooldownMs = cfg.alertCooldownSec * 1000L
+                webRtcManager.setAutoNightVision(cfg.lowLightBoost)
             }
         }
     }
@@ -555,6 +673,153 @@ class CallCoordinator(
                     "TV_READY" -> webRtcManager.startTvVideoRelay()
                     "SDP_ANSWER" -> pkt.sdp?.let { webRtcManager.handleTvAnswer(it) }
                     "ICE_CANDIDATE" -> webRtcManager.handleTvIceCandidate(pkt)
+                }
+            }
+        }
+    }
+
+    private fun observeBabyTelemetryBroadcast() {
+        scope.launch {
+            while (true) {
+                delay(1200L)
+                if (_isBabyStationArmed.value) {
+                    val audio = cryDetector.telemetry.value
+                    tvCastServer.broadcastToBabyViewers(
+                        BabyPortalBroadcast(
+                            type = "TELEMETRY",
+                            motion = motionAnalyzer.motionLevel.value,
+                            db = audio.decibelsDb,
+                            label = audio.topLabel,
+                            armed = true
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeWebPortal() {
+        scope.launch {
+            tvCastServer.webEvents.collect { pkt ->
+                when (pkt.type) {
+                    "WEB_JOIN" -> {
+                        if (pkt.mode == "baby") {
+                            if (!_isBabyStationArmed.value ||
+                                (_callState.value !is CallState.Idle && _callState.value !is CallState.Ended)
+                            ) {
+                                tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_REJECTED"))
+                                return@collect
+                            }
+                            val callId = UUID.randomUUID().toString()
+                            activeCallId = callId
+                            activePeerIp = "web-baby"
+                            isWebGuestSession = true
+                            isWebBabySession = true
+                            incomingIsWebGuest = false
+                            cryDetector.stop()
+
+                            val peer = PeerDevice(
+                                deviceId = "web-baby",
+                                nickname = pkt.guestName ?: "Web Parent",
+                                ipAddress = localIp.value,
+                                port = TvCastServer.TV_PORT,
+                                isOnline = true
+                            )
+                            _callState.value = CallState.Connecting(callId, peer, isVideo = true, isBabyFeed = false)
+
+                            val currentId = identity.value
+                            webRtcManager.startSession(
+                                callbacks = createWebRtcCallbacks(callId, "web-baby", TvCastServer.TV_PORT, isWebGuest = true),
+                                isVideo = true,
+                                startMicMuted = false,
+                                bandwidthMode = currentId.bandwidthMode,
+                                preferSpeaker = true
+                            )
+                            tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_ACCEPTED"))
+                        } else {
+                            if (_callState.value !is CallState.Idle && _callState.value !is CallState.Ended) {
+                                tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_REJECTED"))
+                                return@collect
+                            }
+                            val callId = UUID.randomUUID().toString()
+                            activeCallId = callId
+                            incomingIsWebGuest = true
+                            _callState.value = CallState.IncomingRinging(
+                                callId = callId,
+                                peerId = "web-guest",
+                                peerName = pkt.guestName ?: "Web Guest",
+                                peerIp = "Browser LAN",
+                                peerPort = TvCastServer.TV_PORT,
+                                isVideo = pkt.isVideo
+                            )
+                            if (identity.value.tvModeEnabled) {
+                                acceptIncomingCall()
+                            } else {
+                                playIncomingRingtone()
+                                IntercomForegroundService.showIncomingCallNotification(
+                                    context = context,
+                                    callId = callId,
+                                    callerName = pkt.guestName ?: "Web Guest",
+                                    callerIp = "Browser LAN",
+                                    isVideo = pkt.isVideo
+                                )
+                            }
+                        }
+                    }
+
+                    "WEB_DECLINE" -> {
+                        if (_callState.value is CallState.IncomingRinging && incomingIsWebGuest) {
+                            stopRingtone()
+                            IntercomForegroundService.dismissIncomingNotifications(context)
+                            incomingIsWebGuest = false
+                            _callState.value = CallState.Ended("${pkt.guestName ?: "Web Guest"} declined")
+                            delay(1500)
+                            if (_callState.value is CallState.Ended) _callState.value = CallState.Idle
+                        }
+                    }
+
+                    "SDP_OFFER" -> {
+                        if (isWebGuestSession) {
+                            pkt.sdp?.let { webRtcManager.handleRemoteOffer(it) }
+                        }
+                    }
+
+                    "SDP_ANSWER" -> {
+                        if (isWebGuestSession) {
+                            pkt.sdp?.let { webRtcManager.handleRemoteAnswer(it) }
+                        }
+                    }
+
+                    "ICE_CANDIDATE" -> {
+                        if (isWebGuestSession) {
+                            pkt.candidate?.let {
+                                webRtcManager.addRemoteIceCandidate(pkt.sdpMid, pkt.sdpMLineIndex ?: 0, it)
+                            }
+                        }
+                    }
+
+                    "WEB_PTT" -> {
+                        if (isWebGuestSession || isWebBabySession) {
+                            _parentTalkingToStation.value = pkt.pttActive == true
+                        }
+                    }
+
+                    "WEB_HANGUP" -> {
+                        if (isWebGuestSession || isWebBabySession ||
+                            (_callState.value is CallState.IncomingRinging && incomingIsWebGuest)
+                        ) {
+                            stopRingtone()
+                            IntercomForegroundService.dismissIncomingNotifications(context)
+                            isWebGuestSession = false
+                            isWebBabySession = false
+                            incomingIsWebGuest = false
+                            stopTvCast()
+                            webRtcManager.stopSession()
+                            _parentTalkingToStation.value = false
+                            _callState.value = CallState.Idle
+                            if (_isBabyStationArmed.value) startBabyStationAudioCryMonitor()
+                        }
+                    }
                 }
             }
         }
@@ -606,6 +871,21 @@ class CallCoordinator(
                         _subscribedWatchers.update { it - msg.senderId }
                     }
                     SignalingType.ALARM_EVENT -> handleIncomingBabyAlarm(msg, peerIp, peerPort)
+                    SignalingType.STATION_COMMAND -> {
+                        when (msg.commandType) {
+                            "LULLABY" -> {
+                                val target = LullabyMode.entries.firstOrNull { it.name == msg.commandValue }
+                                    ?: LullabyMode.OFF
+                                soothingAudio.setMode(target)
+                            }
+                            "NIGHT_VISION" -> {
+                                val enable = msg.commandValue == "true"
+                                webRtcManager.setVideoFilterMode(
+                                    if (enable) VideoFilterMode.NIGHT_VISION else VideoFilterMode.NATURAL
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -756,9 +1036,18 @@ class CallCoordinator(
         )
     }
 
-    private fun createWebRtcCallbacks(callId: String, peerIp: String, peerPort: Int): LanWebRtcManager.Callbacks {
+    private fun createWebRtcCallbacks(
+        callId: String,
+        peerIp: String,
+        peerPort: Int,
+        isWebGuest: Boolean = false
+    ): LanWebRtcManager.Callbacks {
         return object : LanWebRtcManager.Callbacks {
             override fun onLocalOffer(sdp: String) {
+                if (isWebGuest) {
+                    tvCastServer.sendToWebGuest(WebPortalPacket(type = "SDP_OFFER", sdp = sdp))
+                    return
+                }
                 scope.launch {
                     val id = identity.value
                     repository.signalingEngine.sendMessage(
@@ -777,6 +1066,10 @@ class CallCoordinator(
             }
 
             override fun onLocalAnswer(sdp: String) {
+                if (isWebGuest) {
+                    tvCastServer.sendToWebGuest(WebPortalPacket(type = "SDP_ANSWER", sdp = sdp))
+                    return
+                }
                 scope.launch {
                     val id = identity.value
                     repository.signalingEngine.sendMessage(
@@ -795,6 +1088,17 @@ class CallCoordinator(
             }
 
             override fun onLocalIceCandidate(candidate: IceCandidate) {
+                if (isWebGuest) {
+                    tvCastServer.sendToWebGuest(
+                        WebPortalPacket(
+                            type = "ICE_CANDIDATE",
+                            candidate = candidate.sdp,
+                            sdpMid = candidate.sdpMid,
+                            sdpMLineIndex = candidate.sdpMLineIndex
+                        )
+                    )
+                    return
+                }
                 scope.launch {
                     val id = identity.value
                     repository.signalingEngine.sendMessage(

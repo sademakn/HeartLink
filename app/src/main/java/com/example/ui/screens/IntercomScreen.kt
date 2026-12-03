@@ -1,6 +1,6 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,27 +25,27 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,20 +58,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.example.core.model.AppLanguage
 import com.example.core.model.DeviceRole
 import com.example.core.model.PeerDevice
 import com.example.data.local.DeviceIdentity
 import com.example.network.discovery.NetworkUtils
 import com.example.ui.components.PermissionStatusBanner
+import com.example.ui.components.WebLinkShareDialog
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.StatusOffline
 import com.example.ui.theme.StatusOnline
 
@@ -79,6 +79,8 @@ import com.example.ui.theme.StatusOnline
 fun IntercomScreen(
     identity: DeviceIdentity,
     localIp: String,
+    webCallUrl: String,
+    webConnected: Boolean,
     isBroadcasting: Boolean,
     isScanning: Boolean,
     peers: List<PeerDevice>,
@@ -86,7 +88,8 @@ fun IntercomScreen(
     isPingingManualIp: Boolean,
     onRefreshDiscovery: () -> Unit,
     onUpdateNickname: (String) -> Unit,
-    onEnableTvMode: () -> Unit,
+    onSelectLanguage: (AppLanguage) -> Unit,
+    onOpenSettings: () -> Unit,
     onConnectManualIp: (String, String) -> Unit,
     onClearManualIpStatus: () -> Unit,
     onSaveDevice: (PeerDevice, String?) -> Unit,
@@ -97,8 +100,10 @@ fun IntercomScreen(
     onExitApp: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
     var showManualIpDialog by remember { mutableStateOf(false) }
     var showEditNicknameDialog by remember { mutableStateOf(false) }
+    var showWebLinkDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var peerToRename by remember { mutableStateOf<PeerDevice?>(null) }
 
@@ -106,42 +111,90 @@ fun IntercomScreen(
     val nearbyPeers = remember(peers) { peers.filter { !it.isSaved } }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item {
-            PermissionStatusBanner()
-        }
-
-        // Hero Home Identity & LAN Mesh Card
-        item {
-            HomeMeshHeroCard(
-                identity = identity,
-                localIp = localIp,
-                isBroadcasting = isBroadcasting,
-                isScanning = isScanning,
-                onEditNickname = { showEditNicknameDialog = true },
-                onRefresh = onRefreshDiscovery,
-                onManualIp = { showManualIpDialog = true },
-                onEnableTvMode = onEnableTvMode,
+        // Studio Header Bar
+        item(key = "studio_header") {
+            StudioTopHeader(
+                language = identity.language,
+                isActive = isBroadcasting || isScanning,
+                lanBadge = strings.lanOnlyBadge,
+                onToggleLanguage = {
+                    val next = if (identity.language == AppLanguage.EN) AppLanguage.FA else AppLanguage.EN
+                    onSelectLanguage(next)
+                },
+                onOpenSettings = onOpenSettings,
                 onExitClick = { showExitDialog = true }
             )
         }
 
+        item(key = "permission_banner") {
+            PermissionStatusBanner()
+        }
+
+        // Local Device Identity & LAN IP Card
+        item(key = "device_identity") {
+            DeviceIdentityCard(
+                identity = identity,
+                localIp = localIp,
+                isBroadcasting = isBroadcasting,
+                onEditNickname = { showEditNicknameDialog = true }
+            )
+        }
+
+        // 3 Tactile Action Tiles (Web / iOS Link, Manual IP, Scan LAN)
+        item(key = "quick_actions") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ActionTile(
+                    icon = Icons.Default.QrCode2,
+                    label = strings.webLinkBtn,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    onClick = { showWebLinkDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("web_link_button")
+                )
+                ActionTile(
+                    icon = Icons.Default.AddLink,
+                    label = strings.manualIpBtn,
+                    accentColor = MaterialTheme.colorScheme.secondary,
+                    onClick = { showManualIpDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("manual_ip_button")
+                )
+                ActionTile(
+                    icon = Icons.Default.Refresh,
+                    label = strings.scanLanDesc,
+                    accentColor = MaterialTheme.colorScheme.tertiary,
+                    onClick = onRefreshDiscovery,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("refresh_lan_button")
+                )
+            }
+        }
+
         // Saved Family Contacts
-        item {
+        item(key = "saved_header") {
             SectionHeader(
-                title = "Saved Family Devices",
+                title = strings.savedDevicesTitle,
                 count = savedPeers.size
             )
         }
 
         if (savedPeers.isEmpty()) {
-            item {
+            item(key = "saved_empty") {
                 EmptyDevicesCard(
-                    title = "No saved devices yet",
-                    subtitle = "Nearby phones on your Wi-Fi will appear below. Tap Save Device or add a device by IP."
+                    title = strings.noSavedDevicesTitle,
+                    subtitle = strings.noSavedDevicesSub
                 )
             }
         } else {
@@ -159,18 +212,18 @@ fun IntercomScreen(
         }
 
         // Nearby Discovered LAN Peers
-        item {
+        item(key = "nearby_header") {
             SectionHeader(
-                title = "Nearby on Home Wi-Fi",
+                title = strings.nearbyDevicesTitle,
                 count = nearbyPeers.size
             )
         }
 
         if (nearbyPeers.isEmpty()) {
-            item {
+            item(key = "nearby_empty") {
                 EmptyDevicesCard(
-                    title = "Scanning _homeintercom._tcp. on LAN",
-                    subtitle = "Open HearthLink on another phone or Android TV on the same Wi-Fi, or use Manual IP if your router blocks mDNS."
+                    title = strings.scanningLanTitle,
+                    subtitle = strings.scanningLanSub
                 )
             }
         } else {
@@ -188,6 +241,16 @@ fun IntercomScreen(
         }
     }
 
+    if (showWebLinkDialog) {
+        WebLinkShareDialog(
+            title = strings.webLinkDialogTitle,
+            description = strings.webLinkDialogBody,
+            url = webCallUrl,
+            isGuestConnected = webConnected,
+            onDismiss = { showWebLinkDialog = false }
+        )
+    }
+
     if (showManualIpDialog) {
         ManualIpDialog(
             statusMessage = manualIpStatus,
@@ -202,7 +265,7 @@ fun IntercomScreen(
 
     if (showEditNicknameDialog) {
         EditNameDialog(
-            title = "Your Device Nickname",
+            title = strings.editNicknameTitle,
             initialName = identity.nickname,
             onDismiss = { showEditNicknameDialog = false },
             onConfirm = {
@@ -214,7 +277,7 @@ fun IntercomScreen(
 
     peerToRename?.let { target ->
         EditNameDialog(
-            title = "Rename Saved Device",
+            title = strings.renameBtn,
             initialName = target.nickname,
             onDismiss = { peerToRename = null },
             onConfirm = {
@@ -227,10 +290,10 @@ fun IntercomScreen(
     if (showExitDialog) {
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
-            title = { Text("Exit HearthLink?") },
+            title = { Text(strings.exitConfirmTitle) },
             text = {
                 Text(
-                    "This closes the app completely and stops all background LAN discovery, baby monitoring, and incoming call services.",
+                    strings.exitConfirmBody,
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -245,12 +308,12 @@ fun IntercomScreen(
                     ),
                     modifier = Modifier.testTag("confirm_exit_button")
                 ) {
-                    Text("Exit App")
+                    Text(strings.exitConfirmBtn)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showExitDialog = false }) {
-                    Text("Cancel")
+                    Text(strings.cancelBtn)
                 }
             }
         )
@@ -258,165 +321,110 @@ fun IntercomScreen(
 }
 
 @Composable
-private fun HomeMeshHeroCard(
-    identity: DeviceIdentity,
-    localIp: String,
-    isBroadcasting: Boolean,
-    isScanning: Boolean,
-    onEditNickname: () -> Unit,
-    onRefresh: () -> Unit,
-    onManualIp: () -> Unit,
-    onEnableTvMode: () -> Unit,
+private fun StudioTopHeader(
+    language: AppLanguage,
+    isActive: Boolean,
+    lanBadge: String,
+    onToggleLanguage: () -> Unit,
+    onOpenSettings: () -> Unit,
     onExitClick: () -> Unit
 ) {
-    Card(
-        shape = MaterialTheme.shapes.large,
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        modifier = Modifier.fillMaxWidth()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(144.dp)
+            Text(
+                text = "HearthLink",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_home_mesh_banner_1796242279631),
-                    contentDescription = "Local Wi-Fi home intercom mesh",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.Black.copy(alpha = 0.15f),
-                                    Color.Black.copy(alpha = 0.72f)
-                                )
-                            )
-                        )
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (isActive) StatusOnline else StatusOffline)
                 )
-                Surface(
-                    onClick = onExitClick,
-                    color = Color.Black.copy(alpha = 0.62f),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(12.dp)
-                        .testTag("exit_app_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PowerSettingsNew,
-                            contentDescription = "Exit App",
-                            tint = Color(0xFFFF7B7B),
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "Exit",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
-                        )
-                    }
-                }
+                Text(
+                    text = lanBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = onToggleLanguage,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.testTag("quick_language_toggle")
+            ) {
                 Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.55f),
-                        shape = CircleShape
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isBroadcasting || isScanning) StatusOnline else StatusOffline)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "LAN ONLY • NO CLOUD",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(16.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = identity.nickname,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
-                        )
-                        IconButton(
-                            onClick = onEditNickname,
-                            modifier = Modifier.testTag("edit_nickname_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit device nickname",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Language,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
-                        text = "Local IP: $localIp:8989",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.85f)
+                        text = if (language == AppLanguage.EN) "FA" else "EN",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                onClick = onOpenSettings,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.testTag("settings_button")
             ) {
-                FilledTonalButton(
-                    onClick = onManualIp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("manual_ip_button")
+                Box(
+                    modifier = Modifier.padding(8.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Manual IP")
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-                OutlinedButton(
-                    onClick = onEnableTvMode,
-                    modifier = Modifier.testTag("tv_mode_button")
+            }
+
+            Surface(
+                onClick = onExitClick,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.testTag("exit_app_button")
+            ) {
+                Box(
+                    modifier = Modifier.padding(8.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Tv, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("TV Mode")
-                }
-                FilledTonalIconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.testTag("refresh_lan_button")
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Scan LAN")
+                    Icon(
+                        imageVector = Icons.Default.PowerSettingsNew,
+                        contentDescription = "Exit",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }
@@ -424,15 +432,154 @@ private fun HomeMeshHeroCard(
 }
 
 @Composable
+private fun DeviceIdentityCard(
+    identity: DeviceIdentity,
+    localIp: String,
+    isBroadcasting: Boolean,
+    onEditNickname: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    OutlinedCard(
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(46.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Wifi,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = identity.nickname,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(
+                            onClick = onEditNickname,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("edit_nickname_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = strings.editNicknameTitle,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${strings.localIpLabel}: $localIp:8989",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Surface(
+                color = if (isBroadcasting) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                shape = CircleShape
+            ) {
+                Text(
+                    text = if (isBroadcasting) "mDNS" else "LAN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isBroadcasting) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionTile(
+    icon: ImageVector,
+    label: String,
+    accentColor: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedCard(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        modifier = modifier.height(82.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accentColor,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
 private fun SectionHeader(title: String, count: Int) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onBackground
         )
         Surface(
@@ -441,8 +588,9 @@ private fun SectionHeader(title: String, count: Int) {
         ) {
             Text(
                 text = count.toString(),
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
             )
         }
     }
@@ -450,9 +598,11 @@ private fun SectionHeader(title: String, count: Int) {
 
 @Composable
 private fun EmptyDevicesCard(title: String, subtitle: String) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    OutlinedCard(
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -461,13 +611,21 @@ private fun EmptyDevicesCard(title: String, subtitle: String) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Wifi,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp)
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Wifi,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Text(
                     subtitle,
@@ -489,19 +647,22 @@ private fun PeerDeviceCard(
     onRename: (() -> Unit)?,
     onDelete: (() -> Unit)?
 ) {
+    val strings = LocalAppStrings.current
     var menuExpanded by remember { mutableStateOf(false) }
 
-    Card(
+    OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("peer_card_${peer.deviceId}"),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface
         )
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -510,7 +671,7 @@ private fun PeerDeviceCard(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (peer.role == DeviceRole.BABY_STATION) {
                                 MaterialTheme.colorScheme.secondaryContainer
@@ -548,13 +709,13 @@ private fun PeerDeviceCard(
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
                                 .background(if (peer.isOnline) StatusOnline else StatusOffline)
                         )
                     }
                     Text(
-                        text = "${peer.ipAddress}:${peer.port} • ${if (peer.isOnline) "Online" else "Offline"}",
+                        text = "${peer.ipAddress}:${peer.port} • ${if (peer.isOnline) strings.online else strings.offline}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -563,7 +724,7 @@ private fun PeerDeviceCard(
                 if (onRename != null || onDelete != null) {
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Device options")
+                            Icon(Icons.Default.MoreVert, contentDescription = null)
                         }
                         DropdownMenu(
                             expanded = menuExpanded,
@@ -571,7 +732,7 @@ private fun PeerDeviceCard(
                         ) {
                             onRename?.let {
                                 DropdownMenuItem(
-                                    text = { Text("Rename") },
+                                    text = { Text(strings.renameBtn) },
                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                                     onClick = {
                                         menuExpanded = false
@@ -581,7 +742,7 @@ private fun PeerDeviceCard(
                             }
                             onDelete?.let {
                                 DropdownMenuItem(
-                                    text = { Text("Remove") },
+                                    text = { Text(strings.removeBtn) },
                                     leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
                                     onClick = {
                                         menuExpanded = false
@@ -606,7 +767,7 @@ private fun PeerDeviceCard(
                     ) {
                         Icon(Icons.Default.ChildCare, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Monitor Nursery")
+                        Text(strings.monitorNurseryBtn)
                     }
                 } else {
                     Button(
@@ -616,7 +777,7 @@ private fun PeerDeviceCard(
                     ) {
                         Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Video")
+                        Text(strings.videoBtn)
                     }
                     FilledTonalButton(
                         onClick = onAudioCall,
@@ -624,22 +785,21 @@ private fun PeerDeviceCard(
                     ) {
                         Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Audio")
+                        Text(strings.audioBtn)
                     }
                 }
 
                 onSave?.let {
                     AssistChip(
                         onClick = it,
-                        label = { Text("Save") },
+                        label = { Text(strings.saveBtn) },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.BookmarkAdd,
-                                contentDescription = "Save Device",
+                                contentDescription = strings.saveBtn,
                                 modifier = Modifier.size(16.dp)
                             )
-                        },
-                        colors = AssistChipDefaults.assistChipColors()
+                        }
                     )
                 }
             }
@@ -654,23 +814,24 @@ private fun ManualIpDialog(
     onDismiss: () -> Unit,
     onConnect: (String, String) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var ipText by remember { mutableStateOf("192.168.1.") }
     var nameText by remember { mutableStateOf("") }
     val valid = NetworkUtils.isValidIpv4(ipText)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Manual LAN IP Connect") },
+        title = { Text(strings.manualIpTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Use this if your Wi-Fi router blocks mDNS discovery.",
+                    strings.manualIpHint,
                     style = MaterialTheme.typography.bodyMedium
                 )
                 OutlinedTextField(
                     value = ipText,
                     onValueChange = { ipText = it },
-                    label = { Text("Device IPv4 Address") },
+                    label = { Text(strings.ipv4Label) },
                     placeholder = { Text("192.168.1.14") },
                     singleLine = true,
                     isError = ipText.isNotBlank() && !valid,
@@ -681,8 +842,7 @@ private fun ManualIpDialog(
                 OutlinedTextField(
                     value = nameText,
                     onValueChange = { nameText = it },
-                    label = { Text("Nickname (Optional)") },
-                    placeholder = { Text("Living Room") },
+                    label = { Text(strings.nicknameOptionalLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -701,12 +861,12 @@ private fun ManualIpDialog(
                 enabled = valid && !isChecking,
                 modifier = Modifier.testTag("manual_ip_confirm_button")
             ) {
-                Text(if (isChecking) "Pinging..." else "Verify & Add")
+                Text(if (isChecking) strings.pingingBtn else strings.verifyAddBtn)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close")
+                Text(strings.closeBtn)
             }
         }
     )
@@ -719,6 +879,7 @@ private fun EditNameDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var text by remember { mutableStateOf(initialName) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -727,7 +888,7 @@ private fun EditNameDialog(
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                label = { Text("Nickname") },
+                label = { Text(strings.nicknameLabel) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -737,11 +898,11 @@ private fun EditNameDialog(
                 onClick = { onConfirm(text) },
                 enabled = text.trim().isNotEmpty()
             ) {
-                Text("Save")
+                Text(strings.saveBtn)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(strings.cancelBtn) }
         }
     )
 }

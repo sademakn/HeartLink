@@ -26,7 +26,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Brightness2
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -36,11 +41,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhoneInTalk
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +54,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconToggleButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -74,8 +82,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.core.model.BandwidthMode
 import com.example.core.model.CallState
+import com.example.core.model.LullabyMode
+import com.example.core.model.VideoFilterMode
 import com.example.network.discovery.NetworkUtils
 import com.example.ui.components.WebRtcVideoView
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.StatusCryAlert
 import com.example.ui.theme.StatusOnline
 import kotlinx.coroutines.delay
@@ -92,6 +103,7 @@ fun ActiveCallScreen(
     tvConnected: Boolean,
     tvCastUrl: String,
     parentTalkingToStation: Boolean,
+    videoFilterMode: VideoFilterMode,
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onEndCall: () -> Unit,
@@ -102,25 +114,25 @@ fun ActiveCallScreen(
     onSwitchCamera: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onSelectBandwidth: (BandwidthMode) -> Unit,
+    onSelectVideoFilter: (VideoFilterMode) -> Unit,
+    onCaptureSnapshot: ((Boolean, String?) -> Unit) -> Unit,
+    onSendStationCommand: (String, String) -> Unit,
     onStartTvCast: () -> Unit,
     onStopTvCast: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var showTvDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0D12))
+            .background(Color(0xFF0B0D11))
     ) {
         when (callState) {
             is CallState.OutgoingRinging -> {
                 RingingOverlay(
                     title = callState.peer.nickname,
-                    subtitle = if (callState.isBabyFeed) {
-                        "Connecting to Baby Station (${callState.peer.ipAddress})..."
-                    } else {
-                        "Ringing on LAN (${callState.peer.ipAddress})..."
-                    },
+                    subtitle = "${strings.ringingLan} (${callState.peer.ipAddress})",
                     isIncoming = false,
                     onAccept = {},
                     onDecline = onEndCall
@@ -131,9 +143,9 @@ fun ActiveCallScreen(
                 RingingOverlay(
                     title = callState.peerName,
                     subtitle = if (callState.isVideo) {
-                        "Incoming LAN Video Call (${callState.peerIp})"
+                        "${strings.incomingVideo} (${callState.peerIp})"
                     } else {
-                        "Incoming LAN Audio Call (${callState.peerIp})"
+                        "${strings.incomingAudio} (${callState.peerIp})"
                     },
                     isIncoming = true,
                     onAccept = onAccept,
@@ -144,7 +156,7 @@ fun ActiveCallScreen(
             is CallState.Connecting -> {
                 RingingOverlay(
                     title = callState.peer.nickname,
-                    subtitle = "Establishing P2P WebRTC stream...",
+                    subtitle = strings.connectingWebRtc,
                     isIncoming = false,
                     onAccept = {},
                     onDecline = onEndCall
@@ -164,11 +176,22 @@ fun ActiveCallScreen(
             is CallState.Active -> {
                 var controlsVisible by remember(callState.callId) { mutableStateOf(true) }
                 var showTapHint by remember(callState.callId) { mutableStateOf(callState.isVideo) }
+                var showFxMenu by remember(callState.callId) { mutableStateOf(false) }
+                var remoteNightBoost by remember(callState.callId) { mutableStateOf(false) }
+                var remoteLullabyOn by remember(callState.callId) { mutableStateOf(false) }
+                var snapshotFeedback by remember(callState.callId) { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(callState.callId, callState.isVideo) {
                     if (callState.isVideo) {
                         delay(2600L)
                         showTapHint = false
+                    }
+                }
+
+                LaunchedEffect(snapshotFeedback) {
+                    if (snapshotFeedback != null) {
+                        delay(2400L)
+                        snapshotFeedback = null
                     }
                 }
 
@@ -186,7 +209,7 @@ fun ActiveCallScreen(
                             videoTrack = remoteVideoTrack,
                             eglBase = eglBase,
                             mirror = false,
-                            placeholderText = "Connecting remote camera...",
+                            placeholderText = strings.connectingWebRtc,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -212,22 +235,56 @@ fun ActiveCallScreen(
 
                 // Brief discoverability hint when video call starts
                 AnimatedVisibility(
-                    visible = showTapHint && showChrome,
+                    visible = showTapHint && showChrome && snapshotFeedback == null,
                     enter = fadeIn(tween(200)),
                     exit = fadeOut(tween(300)),
-                    modifier = Modifier
-                        .align(Alignment.Center)
+                    modifier = Modifier.align(Alignment.Center)
                 ) {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.52f),
+                        color = Color.Black.copy(alpha = 0.56f),
                         shape = CircleShape
                     ) {
                         Text(
-                            text = "Tap video for fullscreen",
+                            text = strings.tapForFullscreen,
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.9f),
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                         )
+                    }
+                }
+
+                // Snapshot saved toast badge
+                AnimatedVisibility(
+                    visible = snapshotFeedback != null,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(240)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 74.dp)
+                ) {
+                    Surface(
+                        color = StatusOnline.copy(alpha = 0.92f),
+                        shape = CircleShape
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.PhotoCamera,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = snapshotFeedback ?: "",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.Black
+                            )
+                        }
                     }
                 }
 
@@ -239,14 +296,14 @@ fun ActiveCallScreen(
                             .statusBarsPadding()
                             .padding(top = pipTopPadding, end = 16.dp)
                             .size(width = 108.dp, height = 156.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                     ) {
                         WebRtcVideoView(
                             videoTrack = localVideoTrack,
                             eglBase = eglBase,
                             mirror = callState.isUsingFrontCamera,
-                            placeholderText = "Camera",
+                            placeholderText = strings.cameraLabel,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -299,7 +356,161 @@ fun ActiveCallScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        if (callState.isVideo && !callState.isBabyFeed) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AnimatedVisibility(visible = showFxMenu) {
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        VideoFilterMode.entries.forEach { mode ->
+                                            val label = when (mode) {
+                                                VideoFilterMode.NATURAL -> strings.fxNatural
+                                                VideoFilterMode.NIGHT_VISION -> strings.fxNightVision
+                                                VideoFilterMode.WARM_STUDIO -> strings.fxWarmStudio
+                                                VideoFilterMode.PRIVACY_BLUR -> strings.fxPrivacyBlur
+                                            }
+                                            FilterChip(
+                                                selected = videoFilterMode == mode,
+                                                onClick = { onSelectVideoFilter(mode) },
+                                                label = { Text(label) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    containerColor = Color.Black.copy(alpha = 0.65f),
+                                                    labelColor = Color.White,
+                                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                                ),
+                                                modifier = Modifier.testTag("fx_chip_${mode.name.lowercase()}")
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = showFxMenu || videoFilterMode != VideoFilterMode.NATURAL,
+                                        onClick = { showFxMenu = !showFxMenu },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.AutoFixHigh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = { Text(strings.videoFxLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = Color.Black.copy(alpha = 0.62f),
+                                            labelColor = Color.White,
+                                            iconColor = Color.White,
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        ),
+                                        modifier = Modifier.testTag("call_fx_toggle_button")
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            onCaptureSnapshot { ok, _ ->
+                                                snapshotFeedback = if (ok) strings.snapshotSavedToast else null
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.PhotoCamera,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = { Text(strings.snapshotBtn) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = Color.Black.copy(alpha = 0.62f),
+                                            labelColor = Color.White,
+                                            iconColor = Color.White
+                                        ),
+                                        modifier = Modifier.testTag("call_snapshot_button")
+                                    )
+                                }
+                            }
+                        }
+
                         if (callState.isBabyFeed) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = remoteNightBoost,
+                                    onClick = {
+                                        val next = !remoteNightBoost
+                                        remoteNightBoost = next
+                                        onSendStationCommand("NIGHT_VISION", next.toString())
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Brightness2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text(strings.fxNightVision) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = Color.Black.copy(alpha = 0.62f),
+                                        labelColor = Color.White,
+                                        iconColor = Color.White,
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier.testTag("parent_remote_night_button")
+                                )
+                                FilterChip(
+                                    selected = remoteLullabyOn,
+                                    onClick = {
+                                        val next = !remoteLullabyOn
+                                        remoteLullabyOn = next
+                                        onSendStationCommand(
+                                            "LULLABY",
+                                            if (next) LullabyMode.PINK_NOISE.name else LullabyMode.OFF.name
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text(strings.lullabyPinkNoise) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = Color.Black.copy(alpha = 0.62f),
+                                        labelColor = Color.White,
+                                        iconColor = Color.White,
+                                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
+                                        selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondary
+                                    ),
+                                    modifier = Modifier.testTag("parent_remote_lullaby_button")
+                                )
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        onCaptureSnapshot { ok, _ ->
+                                            snapshotFeedback = if (ok) strings.snapshotSavedToast else null
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text(strings.snapshotBtn) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = Color.Black.copy(alpha = 0.62f),
+                                        labelColor = Color.White,
+                                        iconColor = Color.White
+                                    ),
+                                    modifier = Modifier.testTag("call_snapshot_button")
+                                )
+                            }
+
                             ParentPushToTalkControls(
                                 isMicMuted = callState.isMicMuted,
                                 isPttHolding = callState.isPttHolding,
@@ -319,7 +530,7 @@ fun ActiveCallScreen(
                                     checked = !callState.isMicMuted,
                                     onCheckedChange = { onToggleMic() },
                                     icon = if (callState.isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                    label = if (callState.isMicMuted) "Muted" else "Mic",
+                                    label = if (callState.isMicMuted) strings.muteLabel else strings.micLabel,
                                     testTag = "call_mute_button"
                                 )
                             }
@@ -329,13 +540,13 @@ fun ActiveCallScreen(
                                     checked = callState.isCameraEnabled,
                                     onCheckedChange = { onToggleCamera() },
                                     icon = if (callState.isCameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                    label = "Camera",
+                                    label = strings.cameraLabel,
                                     testTag = "call_camera_button"
                                 )
                                 CallCircleAction(
                                     onClick = onSwitchCamera,
                                     icon = Icons.Default.Cameraswitch,
-                                    label = "Flip",
+                                    label = strings.flipLabel,
                                     testTag = "call_flip_button"
                                 )
                             }
@@ -343,8 +554,8 @@ fun ActiveCallScreen(
                             CallCircleToggle(
                                 checked = callState.isSpeakerOn,
                                 onCheckedChange = { onToggleSpeaker() },
-                                icon = if (callState.isSpeakerOn) Icons.Default.VolumeUp else Icons.Default.PhoneInTalk,
-                                label = if (callState.isSpeakerOn) "Speaker" else "Earpiece",
+                                icon = if (callState.isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.PhoneInTalk,
+                                label = if (callState.isSpeakerOn) strings.speakerLabel else strings.earpieceLabel,
                                 testTag = "call_speaker_button"
                             )
 
@@ -355,7 +566,7 @@ fun ActiveCallScreen(
                                     showTvDialog = true
                                 },
                                 icon = if (isTvCasting) Icons.Default.CastConnected else Icons.Default.Cast,
-                                label = "TV View",
+                                label = strings.tvViewLabel,
                                 testTag = "send_to_tv_button"
                             )
 
@@ -370,10 +581,10 @@ fun ActiveCallScreen(
                                         .size(56.dp)
                                         .testTag("call_end_button")
                                 ) {
-                                    Icon(Icons.Default.CallEnd, contentDescription = "End Call")
+                                    Icon(Icons.Default.CallEnd, contentDescription = strings.endLabel)
                                 }
                                 Spacer(Modifier.height(4.dp))
-                                Text("End", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                Text(strings.endLabel, style = MaterialTheme.typography.labelMedium, color = Color.White)
                             }
                         }
                     }
@@ -404,6 +615,7 @@ private fun CallTopHud(
     onSelectBandwidth: (BandwidthMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
     var bwMenuOpen by remember { mutableStateOf(false) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
 
@@ -425,7 +637,7 @@ private fun CallTopHud(
     ) {
         Surface(
             color = Color.Black.copy(alpha = 0.62f),
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(14.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(
@@ -442,14 +654,14 @@ private fun CallTopHud(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (callState.isBabyFeed) "Baby Feed • $timerText" else "LAN P2P • $timerText",
+                        text = "LAN P2P • $timerText",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.85f)
                     )
                 }
                 AnimatedVisibility(visible = parentTalkingToStation) {
                     Text(
-                        text = "Parent Voice Active",
+                        text = strings.speakingToBaby,
                         style = MaterialTheme.typography.labelSmall,
                         color = StatusCryAlert
                     )
@@ -461,7 +673,7 @@ private fun CallTopHud(
             Surface(
                 onClick = { bwMenuOpen = true },
                 color = Color.Black.copy(alpha = 0.62f),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.testTag("bandwidth_selector_button")
             ) {
                 Row(
@@ -470,7 +682,7 @@ private fun CallTopHud(
                 ) {
                     Icon(
                         Icons.Default.Speed,
-                        contentDescription = "Bandwidth mode",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
@@ -510,6 +722,7 @@ private fun ParentPushToTalkControls(
     onSetPttHolding: (Boolean) -> Unit,
     onToggleTalkLock: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -519,7 +732,7 @@ private fun ParentPushToTalkControls(
             shape = CircleShape
         ) {
             Text(
-                text = if (isMicMuted) "Mic Muted by Default (Nursery Quiet)" else "Speaking to Baby Station",
+                text = if (isMicMuted) strings.micMutedNursery else strings.speakingToBaby,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (isMicMuted) Color.White else MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -557,7 +770,7 @@ private fun ParentPushToTalkControls(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Default.Mic,
-                        contentDescription = "Hold to Talk",
+                        contentDescription = strings.holdToTalk,
                         tint = if (isPttHolding || isTalkLocked) {
                             MaterialTheme.colorScheme.onPrimary
                         } else {
@@ -566,7 +779,7 @@ private fun ParentPushToTalkControls(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isPttHolding) "Talking..." else "Hold to Talk",
+                        text = if (isPttHolding) strings.talkingNow else strings.holdToTalk,
                         style = MaterialTheme.typography.titleMedium,
                         color = if (isPttHolding || isTalkLocked) {
                             MaterialTheme.colorScheme.onPrimary
@@ -586,7 +799,7 @@ private fun ParentPushToTalkControls(
             ) {
                 Icon(
                     imageVector = if (isTalkLocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                    contentDescription = "Lock mic unmuted"
+                    contentDescription = null
                 )
             }
         }
@@ -595,14 +808,15 @@ private fun ParentPushToTalkControls(
 
 @Composable
 private fun AudioOnlyCallBackdrop(peerName: String) {
+    val strings = LocalAppStrings.current
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.radialGradient(
                     listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                        Color(0xFF0A0D12)
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                        Color(0xFF0B0D11)
                     )
                 )
             ),
@@ -630,7 +844,7 @@ private fun AudioOnlyCallBackdrop(peerName: String) {
                 color = Color.White
             )
             Text(
-                text = "LAN Audio Intercom Active",
+                text = strings.audioBtn,
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White.copy(alpha = 0.7f)
             )
@@ -646,6 +860,7 @@ private fun RingingOverlay(
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -704,7 +919,7 @@ private fun RingingOverlay(
             ) {
                 Icon(Icons.Default.CallEnd, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (isIncoming) "Decline" else "Cancel")
+                Text(if (isIncoming) strings.declineBtn else strings.cancelBtn)
             }
 
             if (isIncoming) {
@@ -718,7 +933,7 @@ private fun RingingOverlay(
                 ) {
                     Icon(Icons.Default.Call, contentDescription = null, tint = Color.Black)
                     Spacer(Modifier.width(8.dp))
-                    Text("Answer", color = Color.Black)
+                    Text(strings.answerBtn, color = Color.Black)
                 }
             }
         }
@@ -776,11 +991,12 @@ private fun TvCastModalDialog(
     onStopCast: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     val qrBitmap = remember(url) { NetworkUtils.generateQrCodeBitmap(url, 420) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Smart TV Video Mirroring") },
+        title = { Text(strings.tvCastTitle) },
         text = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -788,7 +1004,7 @@ private fun TvCastModalDialog(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Open this local URL in any Smart TV browser on your Wi-Fi. Video plays fullscreen on TV while microphone & audio remain on your phone.",
+                    text = strings.tvCastBody,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center
                 )
@@ -804,13 +1020,15 @@ private fun TvCastModalDialog(
                     )
                 }
                 qrBitmap?.let { bmp ->
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "QR code for $url",
-                        modifier = Modifier
-                            .size(180.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
+                    Surface(color = Color.White, shape = RoundedCornerShape(14.dp)) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "QR $url",
+                            modifier = Modifier
+                                .padding(8.dp)
+                                .size(172.dp)
+                        )
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -821,7 +1039,7 @@ private fun TvCastModalDialog(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (tvConnected) "TV Browser Connected" else "Waiting for TV browser...",
+                        text = if (tvConnected) strings.browserConnected else strings.waitingForBrowser,
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -829,12 +1047,12 @@ private fun TvCastModalDialog(
         },
         confirmButton = {
             Button(onClick = onDismiss) {
-                Text("Keep Casting")
+                Text(strings.keepCastingBtn)
             }
         },
         dismissButton = {
             TextButton(onClick = onStopCast) {
-                Text("Stop TV Cast")
+                Text(strings.stopTvCastBtn)
             }
         }
     )

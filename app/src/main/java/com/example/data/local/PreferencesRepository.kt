@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.model.AppLanguage
+import com.example.core.model.AppThemeMode
 import com.example.core.model.BandwidthMode
 import com.example.core.model.DeviceRole
 import kotlinx.coroutines.flow.Flow
@@ -25,7 +27,9 @@ data class DeviceIdentity(
     val nickname: String,
     val role: DeviceRole,
     val tvModeEnabled: Boolean,
-    val bandwidthMode: BandwidthMode
+    val bandwidthMode: BandwidthMode,
+    val language: AppLanguage = AppLanguage.EN,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM
 )
 
 data class BabyMonitorConfig(
@@ -34,7 +38,9 @@ data class BabyMonitorConfig(
     val cryDetectionEnabled: Boolean = true,
     val lowLightBoost: Boolean = false,
     val alertCooldownSec: Int = 15,
-    val alarmSoundOverride: Boolean = true
+    val alarmSoundOverride: Boolean = true,
+    val cribRoiFocus: Boolean = false,
+    val autoLullabyOnCry: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -52,7 +58,11 @@ class PreferencesRepository(private val context: Context) {
         val LOW_LIGHT_BOOST = booleanPreferencesKey("low_light_boost")
         val ALERT_COOLDOWN_SEC = intPreferencesKey("alert_cooldown_sec")
         val ALARM_SOUND_OVERRIDE = booleanPreferencesKey("alarm_sound_override")
+        val CRIB_ROI_FOCUS = booleanPreferencesKey("crib_roi_focus")
+        val AUTO_LULLABY_ON_CRY = booleanPreferencesKey("auto_lullaby_on_cry")
         val SUBSCRIBED_STATION_IDS = stringSetPreferencesKey("subscribed_station_ids")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
     }
 
     val subscribedStationIdsFlow: Flow<Set<String>> = context.dataStore.data.map { prefs ->
@@ -68,12 +78,18 @@ class PreferencesRepository(private val context: Context) {
         val tvMode = prefs[Keys.TV_MODE] ?: false
         val bwName = prefs[Keys.BANDWIDTH_MODE] ?: BandwidthMode.BALANCED_480P.name
         val bw = runCatching { BandwidthMode.valueOf(bwName) }.getOrDefault(BandwidthMode.BALANCED_480P)
+        val langCode = prefs[Keys.APP_LANGUAGE] ?: AppLanguage.EN.code
+        val lang = AppLanguage.entries.firstOrNull { it.code == langCode } ?: AppLanguage.EN
+        val themeStr = prefs[Keys.THEME_MODE] ?: AppThemeMode.SYSTEM.name
+        val theme = runCatching { AppThemeMode.valueOf(themeStr) }.getOrDefault(AppThemeMode.SYSTEM)
         DeviceIdentity(
             uuid = uuid,
             nickname = nickname,
             role = role,
             tvModeEnabled = tvMode,
-            bandwidthMode = bw
+            bandwidthMode = bw,
+            language = lang,
+            themeMode = theme
         )
     }
 
@@ -84,7 +100,9 @@ class PreferencesRepository(private val context: Context) {
             cryDetectionEnabled = prefs[Keys.CRY_DETECTION] ?: true,
             lowLightBoost = prefs[Keys.LOW_LIGHT_BOOST] ?: false,
             alertCooldownSec = prefs[Keys.ALERT_COOLDOWN_SEC] ?: 15,
-            alarmSoundOverride = prefs[Keys.ALARM_SOUND_OVERRIDE] ?: true
+            alarmSoundOverride = prefs[Keys.ALARM_SOUND_OVERRIDE] ?: true,
+            cribRoiFocus = prefs[Keys.CRIB_ROI_FOCUS] ?: false,
+            autoLullabyOnCry = prefs[Keys.AUTO_LULLABY_ON_CRY] ?: false
         )
     }
 
@@ -138,6 +156,8 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LOW_LIGHT_BOOST] = updated.lowLightBoost
             prefs[Keys.ALERT_COOLDOWN_SEC] = updated.alertCooldownSec.coerceIn(5, 60)
             prefs[Keys.ALARM_SOUND_OVERRIDE] = updated.alarmSoundOverride
+            prefs[Keys.CRIB_ROI_FOCUS] = updated.cribRoiFocus
+            prefs[Keys.AUTO_LULLABY_ON_CRY] = updated.autoLullabyOnCry
         }
     }
 
@@ -150,5 +170,13 @@ class PreferencesRepository(private val context: Context) {
                 current - stationId
             }
         }
+    }
+
+    suspend fun setLanguage(language: AppLanguage) {
+        context.dataStore.edit { it[Keys.APP_LANGUAGE] = language.code }
+    }
+
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 }

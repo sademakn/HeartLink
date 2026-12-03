@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
 
@@ -26,6 +27,9 @@ data class AudioTelemetry(
     val decibelsDb: Float = -60f,
     val topLabel: String = "Quiet",
     val cryConfidence: Float = 0f,
+    val coughConfidence: Float = 0f,
+    val babbleConfidence: Float = 0f,
+    val spectrumBands: List<Float> = List(8) { 0.05f },
     val isClassifierReady: Boolean = false
 )
 
@@ -37,6 +41,8 @@ class CryDetectorEngine(
         private const val SAMPLE_RATE = 16000
         private const val WINDOW_SAMPLES = 15600 // ~0.975s expected by YAMNet
         private val CRY_KEYWORDS = listOf("baby cry", "infant cry", "crying", "sobbing", "whimper", "screaming")
+        private val COUGH_KEYWORDS = listOf("cough", "throat clearing", "sneeze")
+        private val BABBLE_KEYWORDS = listOf("babbling", "child speech", "giggle", "laughter")
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -55,6 +61,7 @@ class CryDetectorEngine(
 
     private var lastSoundTriggerAt = 0L
     private var lastCryTriggerAt = 0L
+    private var lastCoughTriggerAt = 0L
 
     private val _telemetry = MutableStateFlow(AudioTelemetry())
     val telemetry: StateFlow<AudioTelemetry> = _telemetry.asStateFlow()
@@ -62,7 +69,8 @@ class CryDetectorEngine(
     @SuppressLint("MissingPermission")
     fun start(
         onCryDetected: (label: String, confidence: Float) -> Unit,
-        onSoundPeakDetected: (db: Float) -> Unit
+        onSoundPeakDetected: (db: Float) -> Unit,
+        onCoughDetected: (label: String, confidence: Float) -> Unit = { _, _ -> }
     ) {
         if (captureJob?.isActive == true) return
         initClassifierIfNeeded()
@@ -115,8 +123,11 @@ class CryDetectorEngine(
                 if (offset < WINDOW_SAMPLES || !isActive) continue
 
                 val db = computeDbfs(shortBuffer, offset)
+                val spectrum = computeSubBandSpectrum(shortBuffer, offset)
                 var topLabel = if (db > soundThresholdDb) "Room Sound" else "Quiet"
                 var cryConf = 0f
+                var coughConf = 0f
+                var babbleConf = 0f
 
                 val activeClassifier = classifier
                 if (cryDetectionEnabled && activeClassifier != null && db > -48f) {
@@ -133,12 +144,18 @@ class CryDetectorEngine(
                         if (categories.isNotEmpty()) {
                             topLabel = categories.first().categoryName()
                         }
-                        val cryCategory = categories.firstOrNull { cat ->
+                        categories.forEach { cat ->
                             val name = cat.categoryName().lowercase()
-                            CRY_KEYWORDS.any { kw -> name.contains(kw) }
-                        }
-                        if (cryCategory != null) {
-                            cryConf = cryCategory.score()
+                            val score = cat.score()
+                            if (CRY_KEYWORDS.any { name.contains(it) }) {
+                                cryConf = maxOf(cryConf, score)
+                            }
+                            if (COUGH_KEYWORDS.any { name.contains(it) }) {
+                                coughConf = maxOf(coughConf, score)
+                            }
+                            if (BABBLE_KEYWORDS.any { name.contains(it) }) {
+                                babbleConf = maxOf(babbleConf, score)
+                            }
                         }
                     }.onFailure {
                         Log.w(TAG, "YAMNet classify error: ${it.message}")
@@ -149,6 +166,9 @@ class CryDetectorEngine(
                     decibelsDb = db,
                     topLabel = topLabel,
                     cryConfidence = cryConf,
+                    coughConfidence = coughConf,
+                    babbleConfidence = babbleConf,
+                    spectrumBands = spectrum,
                     isClassifierReady = activeClassifier != null
                 )
 
@@ -156,6 +176,9 @@ class CryDetectorEngine(
                 if (cryDetectionEnabled && cryConf >= 0.28f && now - lastCryTriggerAt >= cooldownMs) {
                     lastCryTriggerAt = now
                     onCryDetected(topLabel, cryConf)
+                } else if (cryDetectionEnabled && coughConf >= 0.28f && now - lastCoughTriggerAt >= cooldownMs) {
+                    lastCoughTriggerAt = now
+                    onCoughDetected(topLabel, coughConf)
                 } else if (db >= soundThresholdDb && now - lastSoundTriggerAt >= cooldownMs) {
                     lastSoundTriggerAt = now
                     onSoundPeakDetected(db)
@@ -189,8 +212,8 @@ class CryDetectorEngine(
             val options = AudioClassifier.AudioClassifierOptions.builder()
                 .setBaseOptions(baseOptions)
                 .setRunningMode(RunningMode.AUDIO_CLIPS)
-                .setMaxResults(5)
-                .setScoreThreshold(0.15f)
+                .setMaxResults(8)
+                .setScoreThreshold(0.14f)
                 .build()
             classifier = AudioClassifier.createFromOptions(context, options)
             _telemetry.value = _telemetry.value.copy(isClassifierReady = true)
@@ -198,6 +221,31 @@ class CryDetectorEngine(
         }.onFailure {
             Log.e(TAG, "Failed to load yamnet.tflite: ${it.message}")
             _telemetry.value = _telemetry.value.copy(isClassifierReady = false)
+        }
+    }
+
+    /**
+     * Sub-millisecond 8-band temporal/frequency-weighted energy meter for live hardware equalizer.
+     */
+    private fun computeSubBandSpectrum(samples: ShortArray, count: Int): List<Float> {
+        val bands = 8
+        val chunkSize = (count / bands).coerceAtLeast(1)
+        return List(bands) { b ->
+            val start = b * chunkSize
+            val end = (start + chunkSize).coerceAtMost(count)
+            var energy = 0.0
+            var diffEnergy = 0.0
+            var prev = samples[start].toDouble()
+            for (i in start until end step 2) {
+                val s = samples[i].toDouble()
+                energy += abs(s)
+                diffEnergy += abs(s - prev)
+                prev = s
+            }
+            val n = ((end - start) / 2).coerceAtLeast(1)
+            val highWeight = b / 7.0
+            val mixed = ((energy / n) * (1.0 - 0.35 * highWeight) + (diffEnergy / n) * (0.35 + 0.45 * highWeight)) / 4200.0
+            mixed.toFloat().coerceIn(0.06f, 1.0f)
         }
     }
 

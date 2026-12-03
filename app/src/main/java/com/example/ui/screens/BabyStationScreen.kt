@@ -10,6 +10,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -25,25 +27,35 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Brightness2
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChildCare
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,7 +68,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -69,9 +85,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.babymonitor.AudioTelemetry
 import com.example.babymonitor.MotionDetectorAnalyzer
 import com.example.core.model.CallState
+import com.example.core.model.LullabyMode
 import com.example.data.local.BabyMonitorConfig
 import com.example.ui.components.PermissionHelper
 import com.example.ui.components.PermissionStatusBanner
+import com.example.ui.components.WebLinkShareDialog
+import com.example.ui.components.copyToClipboard
+import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.StatusCryAlert
+import com.example.ui.theme.StatusOnline
+import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 
 @Composable
@@ -79,10 +102,15 @@ fun BabyStationScreen(
     isArmed: Boolean,
     isBlackoutMode: Boolean,
     subscribedWatchersCount: Int,
+    babyWebUrl: String,
+    webConnected: Boolean,
     callState: CallState,
     config: BabyMonitorConfig,
     audioTelemetry: AudioTelemetry,
     motionLevel: Float,
+    motionHeatmap: List<Float>,
+    ambientBrightness: Float,
+    lullabyMode: LullabyMode,
     motionAnalyzer: MotionDetectorAnalyzer,
     onArmStation: () -> Unit,
     onDisarmStation: () -> Unit,
@@ -91,18 +119,31 @@ fun BabyStationScreen(
     onSoundThresholdChange: (Float) -> Unit,
     onCryDetectionToggle: (Boolean) -> Unit,
     onLowLightToggle: (Boolean) -> Unit,
+    onCribRoiToggle: (Boolean) -> Unit,
+    onAutoLullabyToggle: (Boolean) -> Unit,
+    onLullabyModeChange: (LullabyMode) -> Unit,
     onCooldownChange: (Int) -> Unit,
     onAlarmOverrideToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val strings = LocalAppStrings.current
     val hasMediaPermissions = PermissionHelper.hasCoreMediaPermissions(context)
     val shouldBindCameraX = isArmed && callState is CallState.Idle && hasMediaPermissions
 
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var showBabyWebDialog by remember { mutableStateOf(false) }
+    var copiedBabyUrl by remember { mutableStateOf(false) }
     val previewView = remember { PreviewView(context) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    LaunchedEffect(copiedBabyUrl) {
+        if (copiedBabyUrl) {
+            delay(1800)
+            copiedBabyUrl = false
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { analysisExecutor.shutdown() }
@@ -159,24 +200,33 @@ fun BabyStationScreen(
         runCatching { cam.cameraControl.setExposureCompensationIndex(targetIndex) }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
+            item(key = "perm") {
                 PermissionStatusBanner()
             }
 
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isArmed) {
-                            MaterialTheme.colorScheme.secondaryContainer
+            item(key = "station_arm_card") {
+                OutlinedCard(
+                    shape = MaterialTheme.shapes.large,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isArmed) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant
+                            MaterialTheme.colorScheme.outlineVariant
                         }
+                    ),
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -186,37 +236,140 @@ fun BabyStationScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.ChildCare,
-                                contentDescription = null,
-                                modifier = Modifier.size(30.dp)
-                            )
-                            Column {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isArmed) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.ChildCare,
+                                        contentDescription = null,
+                                        tint = if (isArmed) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (isArmed) "Baby Station Armed" else "Setup This Phone as Baby Station",
+                                    text = if (isArmed) strings.stationArmedTitle else strings.stationSetupTitle,
                                     style = MaterialTheme.typography.titleLarge
                                 )
                                 Text(
                                     text = if (isArmed) {
-                                        "Monitoring active • $subscribedWatchersCount parent phone(s) subscribed for alerts."
+                                        "($subscribedWatchersCount) • ${strings.watchAlertsOn}"
                                     } else {
-                                        "Place near the crib plugged in. Alerts fire only to opted-in parent phones."
+                                        strings.stationSetupSub
                                     },
-                                    style = MaterialTheme.typography.bodyMedium
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
 
                         if (shouldBindCameraX) {
-                            AndroidView(
-                                factory = { previewView },
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(190.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                            )
+                                    .height(205.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                            ) {
+                                AndroidView(
+                                    factory = { previewView },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                // 4x4 Vision Motion Radar + Optional Crib-Center ROI Overlay
+                                val radarColor = MaterialTheme.colorScheme.primary
+                                val roiColor = MaterialTheme.colorScheme.secondary
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val cellW = size.width / 4f
+                                    val cellH = size.height / 4f
+                                    for (r in 0 until 4) {
+                                        for (c in 0 until 4) {
+                                            val v = motionHeatmap.getOrElse(r * 4 + c) { 0f }
+                                            if (v > 0.08f) {
+                                                drawRect(
+                                                    color = radarColor.copy(alpha = (v * 0.45f).coerceIn(0.05f, 0.48f)),
+                                                    topLeft = Offset(c * cellW + 2f, r * cellH + 2f),
+                                                    size = Size(cellW - 4f, cellH - 4f)
+                                                )
+                                            }
+                                            drawRect(
+                                                color = Color.White.copy(alpha = 0.09f),
+                                                topLeft = Offset(c * cellW, r * cellH),
+                                                size = Size(cellW, cellH),
+                                                style = Stroke(width = 1f)
+                                            )
+                                        }
+                                    }
+                                    if (config.cribRoiFocus) {
+                                        drawRoundRect(
+                                            color = roiColor.copy(alpha = 0.85f),
+                                            topLeft = Offset(cellW, cellH),
+                                            size = Size(cellW * 2f, cellH * 2f),
+                                            cornerRadius = CornerRadius(12f, 12f),
+                                            style = Stroke(width = 3f)
+                                        )
+                                    }
+                                }
+
+                                // Top overlays: Ambient Room Light badge + Radar badge
+                                val lightText = when {
+                                    ambientBrightness < 0.24f -> strings.ambientDark
+                                    ambientBrightness < 0.48f -> strings.ambientDim
+                                    else -> strings.ambientLit
+                                }
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.62f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (ambientBrightness < 0.28f) Icons.Default.Brightness2 else Icons.Default.WbSunny,
+                                            contentDescription = null,
+                                            tint = if (ambientBrightness < 0.28f) MaterialTheme.colorScheme.primary else Color(0xFFFFD56B),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "${strings.roomLightLabel}: $lightText",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.56f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = strings.visionRadarTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.88f),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
 
                         Row(
@@ -239,7 +392,7 @@ fun BabyStationScreen(
                             ) {
                                 Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (isArmed) "Disarm" else "Arm Station")
+                                Text(if (isArmed) strings.disarmStationBtn else strings.armStationBtn)
                             }
 
                             if (isArmed) {
@@ -249,7 +402,7 @@ fun BabyStationScreen(
                                 ) {
                                     Icon(Icons.Default.DarkMode, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Blackout")
+                                    Text(strings.blackoutBtn)
                                 }
                             }
                         }
@@ -257,21 +410,109 @@ fun BabyStationScreen(
                 }
             }
 
-            // Live Telemetry Card when Armed
+            // Shareable Web Monitor Link Card (shown when armed so non-Android devices can watch/soothe)
             if (isArmed) {
-                item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                item(key = "baby_web_link") {
+                    OutlinedCard(
+                        shape = MaterialTheme.shapes.large,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        colors = CardDefaults.outlinedCardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("baby_web_link_card")
+                    ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("Live Nursery Telemetry", style = MaterialTheme.typography.titleMedium)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Language,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = strings.babyWebLinkTitle,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                            Text(
+                                text = strings.babyWebLinkSub,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = babyWebUrl,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        copyToClipboard(context, babyWebUrl)
+                                        copiedBabyUrl = true
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("copy_baby_link_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (copiedBabyUrl) Icons.Default.Check else Icons.Default.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (copiedBabyUrl) strings.copiedToast else strings.copyLinkBtn)
+                                }
+                                OutlinedButton(
+                                    onClick = { showBabyWebDialog = true },
+                                    modifier = Modifier.testTag("qr_baby_link_button")
+                                ) {
+                                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("QR")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Live Telemetry Card when Armed
+                item(key = "telemetry") {
+                    OutlinedCard(
+                        shape = MaterialTheme.shapes.large,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        colors = CardDefaults.outlinedCardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(strings.telemetryTitle, style = MaterialTheme.typography.titleMedium)
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Motion Activity", style = MaterialTheme.typography.bodyMedium)
+                                Text(strings.motionActivityLabel, style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     "${(motionLevel * 100).toInt()}%",
                                     style = MaterialTheme.typography.labelSmall
@@ -287,11 +528,11 @@ fun BabyStationScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Audio: ${audioTelemetry.topLabel}",
+                                    text = audioTelemetry.topLabel,
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 Text(
-                                    text = "${audioTelemetry.decibelsDb.toInt()} dBFS • Cry ${(audioTelemetry.cryConfidence * 100).toInt()}%",
+                                    text = "${audioTelemetry.decibelsDb.toInt()} dBFS • ${(audioTelemetry.cryConfidence * 100).toInt()}%",
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             }
@@ -299,31 +540,175 @@ fun BabyStationScreen(
                                 progress = { ((audioTelemetry.decibelsDb + 60f) / 60f).coerceIn(0f, 1f) },
                                 modifier = Modifier.fillMaxWidth()
                             )
+
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = strings.acousticSpectrumLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (audioTelemetry.coughConfidence >= 0.2f) {
+                                    Surface(
+                                        color = StatusCryAlert.copy(alpha = 0.16f),
+                                        shape = CircleShape
+                                    ) {
+                                        Text(
+                                            text = "${if (strings.isRtl) "سرفه" else "Cough"} ${(audioTelemetry.coughConfidence * 100).toInt()}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = StatusCryAlert,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            val barActiveColor = if (audioTelemetry.cryConfidence >= 0.24f || audioTelemetry.coughConfidence >= 0.24f) {
+                                StatusCryAlert
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            }
+                            val barTrackColor = MaterialTheme.colorScheme.surfaceVariant
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                            ) {
+                                val bands = audioTelemetry.spectrumBands
+                                val count = bands.size.coerceAtLeast(1)
+                                val gap = 8.dp.toPx()
+                                val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(4f)
+                                bands.forEachIndexed { idx, level ->
+                                    val x = idx * (barWidth + gap)
+                                    val barHeight = (size.height * level.coerceIn(0.08f, 1f))
+                                    drawRoundRect(
+                                        color = barTrackColor,
+                                        topLeft = Offset(x, 0f),
+                                        size = Size(barWidth, size.height),
+                                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                    )
+                                    drawRoundRect(
+                                        color = barActiveColor,
+                                        topLeft = Offset(x, size.height - barHeight),
+                                        size = Size(barWidth, barHeight),
+                                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Offline DSP Soothing Sound Synthesizer
+            item(key = "lullaby_card") {
+                OutlinedCard(
+                    shape = MaterialTheme.shapes.large,
+                    border = BorderStroke(
+                        1.dp,
+                        if (lullabyMode != LullabyMode.OFF) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MusicNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                            Text(
+                                text = strings.lullabyTitle,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LullabyMode.entries.forEach { mode ->
+                                val label = when (mode) {
+                                    LullabyMode.OFF -> strings.lullabyOff
+                                    LullabyMode.PINK_NOISE -> strings.lullabyPinkNoise
+                                    LullabyMode.HEARTBEAT_HUM -> strings.lullabyHeartbeat
+                                }
+                                FilterChip(
+                                    selected = lullabyMode == mode,
+                                    onClick = { onLullabyModeChange(mode) },
+                                    label = { Text(label) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("lullaby_chip_${mode.name.lowercase()}")
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(strings.autoLullabyTitle, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    strings.autoLullabySub,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = config.autoLullabyOnCry,
+                                onCheckedChange = onAutoLullabyToggle,
+                                modifier = Modifier.testTag("auto_lullaby_switch")
+                            )
                         }
                     }
                 }
             }
 
             // Detection Sensitivity & AI Controls
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+            item(key = "detection_settings") {
+                OutlinedCard(
+                    shape = MaterialTheme.shapes.large,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("Detection & Night Settings", style = MaterialTheme.typography.titleLarge)
+                        Text(strings.detectionSettingsTitle, style = MaterialTheme.typography.titleLarge)
 
                         Column {
                             val sensLabel = when {
-                                config.motionSensitivity < 0.38f -> "Low"
-                                config.motionSensitivity < 0.72f -> "Medium"
-                                else -> "High"
+                                config.motionSensitivity < 0.38f -> strings.sensLow
+                                config.motionSensitivity < 0.72f -> strings.sensMedium
+                                else -> strings.sensHigh
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Motion Sensitivity", style = MaterialTheme.typography.titleMedium)
+                                Text(strings.motionSensitivityLabel, style = MaterialTheme.typography.titleMedium)
                                 Text(sensLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             }
                             Slider(
@@ -339,7 +724,7 @@ fun BabyStationScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Sound Trigger Level", style = MaterialTheme.typography.titleMedium)
+                                Text(strings.soundTriggerLabel, style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     "${config.soundThresholdDb.toInt()} dBFS",
                                     style = MaterialTheme.typography.labelSmall,
@@ -364,11 +749,11 @@ fun BabyStationScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.GraphicEq, contentDescription = null)
+                                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                                 Column {
-                                    Text("On-Device Baby Cry AI", style = MaterialTheme.typography.titleMedium)
+                                    Text(strings.cryAiTitle, style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        "Offline YAMNet model classifies infant crying",
+                                        strings.cryAiSub,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -391,11 +776,11 @@ fun BabyStationScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.Brightness2, contentDescription = null)
+                                Icon(Icons.Default.Brightness2, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Column {
-                                    Text("Low-Light Camera Boost", style = MaterialTheme.typography.titleMedium)
+                                    Text(strings.lowLightTitle, style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        "Raises exposure gently without flash",
+                                        strings.lowLightSub,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -408,8 +793,35 @@ fun BabyStationScreen(
                             )
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.CenterFocusStrong, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                Column {
+                                    Text(strings.cribRoiTitle, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        strings.cribRoiSub,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = config.cribRoiFocus,
+                                onCheckedChange = onCribRoiToggle,
+                                modifier = Modifier.testTag("crib_roi_switch")
+                            )
+                        }
+
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Alert Cooldown", style = MaterialTheme.typography.titleMedium)
+                            Text(strings.cooldownLabel, style = MaterialTheme.typography.titleMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(5, 15, 30).forEach { sec ->
                                     FilterChip(
@@ -427,9 +839,9 @@ fun BabyStationScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Urgent Alarm Override", style = MaterialTheme.typography.titleMedium)
+                                Text(strings.alarmOverrideTitle, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Wake parent screen on cry alerts",
+                                    strings.alarmOverrideSub,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -443,12 +855,13 @@ fun BabyStationScreen(
                 }
             }
 
-            // Battery Optimization Exemption Prompt
             if (!PermissionHelper.isIgnoringBatteryOptimizations(context)) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                item(key = "battery_prompt") {
+                    OutlinedCard(
+                        shape = MaterialTheme.shapes.large,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        colors = CardDefaults.outlinedCardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -466,9 +879,9 @@ fun BabyStationScreen(
                             ) {
                                 Icon(Icons.Default.BatteryChargingFull, contentDescription = null)
                                 Column {
-                                    Text("Keep Station Awake Overnight", style = MaterialTheme.typography.titleMedium)
+                                    Text(strings.batteryTitle, style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        "Exempt HearthLink from battery Doze on older phones.",
+                                        strings.batterySub,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -478,7 +891,7 @@ fun BabyStationScreen(
                             OutlinedButton(
                                 onClick = { PermissionHelper.openBatteryOptimizationSettings(context) }
                             ) {
-                                Text("Allow")
+                                Text(strings.allowBtn)
                             }
                         }
                     }
@@ -486,7 +899,17 @@ fun BabyStationScreen(
             }
         }
 
-        // Pure OLED Blackout Screen Overlay (Zero Light Emission in Nursery)
+        if (showBabyWebDialog) {
+            WebLinkShareDialog(
+                title = strings.babyWebLinkTitle,
+                description = strings.babyWebLinkSub,
+                url = babyWebUrl,
+                isGuestConnected = webConnected,
+                onDismiss = { showBabyWebDialog = false }
+            )
+        }
+
+        // Pure OLED Blackout Screen Overlay
         if (isBlackoutMode) {
             BackHandler { onSetBlackout(false) }
             BlackoutOverlay(
@@ -499,6 +922,7 @@ fun BabyStationScreen(
 @Composable
 private fun BlackoutOverlay(onWake: () -> Unit) {
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
     DisposableEffect(Unit) {
         val activity = context.findActivity()
         val originalBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
@@ -533,18 +957,18 @@ private fun BlackoutOverlay(onWake: () -> Unit) {
         ) {
             Icon(
                 imageVector = Icons.Default.VisibilityOff,
-                contentDescription = "Blackout active",
+                contentDescription = strings.blackoutTitle,
                 tint = Color.White.copy(alpha = 0.16f),
                 modifier = Modifier.size(44.dp)
             )
             Text(
-                text = "Baby Station Armed • Blackout Active",
+                text = strings.blackoutTitle,
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White.copy(alpha = 0.22f),
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Long-press anywhere (or press Back) to wake screen",
+                text = strings.blackoutHint,
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White.copy(alpha = 0.16f),
                 textAlign = TextAlign.Center

@@ -32,17 +32,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.HearthLinkApp
 import com.example.MainActivity
+import com.example.core.model.AppThemeMode
 import com.example.core.model.DeviceRole
 import com.example.core.model.PeerDevice
+import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.i18n.stringsFor
 import com.example.ui.theme.HearthLinkTheme
 
 class IncomingCallActivity : ComponentActivity() {
@@ -80,11 +89,18 @@ class IncomingCallActivity : ComponentActivity() {
         val coordinator = (application as HearthLinkApp).coordinator
 
         setContent {
-            HearthLinkTheme(darkTheme = true) {
-                IncomingAlertScreen(
-                    isAlarm = mode == MODE_ALARM,
-                    title = title,
-                    subtitle = subtitle,
+            val identity by coordinator.identity.collectAsStateWithLifecycle()
+            val strings = remember(identity.language) { stringsFor(identity.language) }
+            val dir = if (strings.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            CompositionLocalProvider(
+                LocalAppStrings provides strings,
+                LocalLayoutDirection provides dir
+            ) {
+                HearthLinkTheme(themeMode = AppThemeMode.DARK) {
+                    IncomingAlertScreen(
+                        isAlarm = mode == MODE_ALARM,
+                        title = title,
+                        subtitle = subtitle,
                     onAccept = {
                         if (mode == MODE_ALARM) {
                             val stationIp = intent.getStringExtra(EXTRA_STATION_IP).orEmpty()
@@ -119,7 +135,8 @@ class IncomingCallActivity : ComponentActivity() {
                         }
                         finish()
                     }
-                )
+                    )
+                }
             }
         }
     }
@@ -133,6 +150,7 @@ private fun IncomingAlertScreen(
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -210,7 +228,7 @@ private fun IncomingAlertScreen(
             ) {
                 Icon(Icons.Default.CallEnd, contentDescription = null)
                 Spacer(Modifier.size(8.dp))
-                Text(if (isAlarm) "Dismiss" else "Decline")
+                Text(strings.declineBtn)
             }
 
             Button(
@@ -225,7 +243,7 @@ private fun IncomingAlertScreen(
             ) {
                 Icon(Icons.Default.Call, contentDescription = null)
                 Spacer(Modifier.size(8.dp))
-                Text(if (isAlarm) "View Nursery" else "Answer")
+                Text(if (isAlarm) strings.watchSootheBtn else strings.answerBtn)
             }
         }
     }

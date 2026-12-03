@@ -10,6 +10,17 @@ enum class DeviceRole {
     TV_RECEIVER
 }
 
+enum class AppLanguage(val code: String, val nativeLabel: String) {
+    EN("en", "English"),
+    FA("fa", "فارسی")
+}
+
+enum class AppThemeMode(val labelEn: String, val labelFa: String) {
+    SYSTEM("System", "سیستم"),
+    DARK("Dark", "تیره"),
+    LIGHT("Light", "روشن")
+}
+
 enum class BandwidthMode(
     val label: String,
     val width: Int,
@@ -43,7 +54,22 @@ enum class BandwidthMode(
 enum class AlertType {
     BABY_CRY,
     MOTION,
-    SOUND_PEAK
+    SOUND_PEAK,
+    COUGH_DETECTED,
+    BABY_BABBLE
+}
+
+enum class VideoFilterMode {
+    NATURAL,
+    NIGHT_VISION,
+    WARM_STUDIO,
+    PRIVACY_BLUR
+}
+
+enum class LullabyMode {
+    OFF,
+    PINK_NOISE,
+    HEARTBEAT_HUM
 }
 
 @Entity(tableName = "contacts")
@@ -93,6 +119,7 @@ object SignalingType {
     const val BABY_STREAM_REQUEST = "BABY_STREAM_REQUEST"
     const val WATCH_SUBSCRIBE = "WATCH_SUBSCRIBE"
     const val WATCH_UNSUBSCRIBE = "WATCH_UNSUBSCRIBE"
+    const val STATION_COMMAND = "STATION_COMMAND"
 }
 
 @JsonClass(generateAdapter = true)
@@ -114,6 +141,8 @@ data class SignalingMessage(
     val confidence: Float? = null,
     val alertMessage: String? = null,
     val pttActive: Boolean? = null,
+    val commandType: String? = null,
+    val commandValue: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
 

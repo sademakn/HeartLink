@@ -7,10 +7,14 @@ import com.example.HearthLinkApp
 import com.example.babymonitor.AudioTelemetry
 import com.example.core.CallCoordinator
 import com.example.core.model.AlertEventEntity
+import com.example.core.model.AppLanguage
+import com.example.core.model.AppThemeMode
 import com.example.core.model.BandwidthMode
 import com.example.core.model.CallState
 import com.example.core.model.DeviceRole
+import com.example.core.model.LullabyMode
 import com.example.core.model.PeerDevice
+import com.example.core.model.VideoFilterMode
 import com.example.data.local.BabyMonitorConfig
 import com.example.data.local.DeviceIdentity
 import com.example.network.tv.TvCastServer
@@ -38,6 +42,7 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     val isBlackoutMode: StateFlow<Boolean> = coordinator.isBlackoutMode
     val isTvCasting: StateFlow<Boolean> = coordinator.isTvCasting
     val tvConnected: StateFlow<Boolean> = coordinator.tvCastServer.tvConnected
+    val webConnected: StateFlow<Boolean> = coordinator.tvCastServer.webConnected
     val parentTalkingToStation: StateFlow<Boolean> = coordinator.parentTalkingToStation
     val localIp: StateFlow<String> = coordinator.localIp
     val subscribedStationIds: StateFlow<Set<String>> = coordinator.subscribedStationIds
@@ -48,6 +53,10 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     val babyConfig: StateFlow<BabyMonitorConfig> = coordinator.babyConfig
     val audioTelemetry: StateFlow<AudioTelemetry> = coordinator.cryDetector.telemetry
     val motionLevel: StateFlow<Float> = coordinator.motionAnalyzer.motionLevel
+    val motionHeatmap: StateFlow<List<Float>> = coordinator.motionAnalyzer.motionHeatmap
+    val ambientBrightness: StateFlow<Float> = coordinator.motionAnalyzer.ambientBrightness
+    val lullabyMode: StateFlow<LullabyMode> = coordinator.soothingAudio.mode
+    val videoFilterMode: StateFlow<VideoFilterMode> = coordinator.webRtcManager.videoFilterMode
 
     val localVideoTrack: StateFlow<VideoTrack?> = coordinator.webRtcManager.localVideoTrack
     val remoteVideoTrack: StateFlow<VideoTrack?> = coordinator.webRtcManager.remoteVideoTrack
@@ -68,6 +77,12 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun updateNickname(name: String) = coordinator.updateIdentityNickname(name)
 
     fun setTvModeEnabled(enabled: Boolean) = coordinator.setTvMode(enabled)
+
+    fun setLanguage(language: AppLanguage) = coordinator.setLanguage(language)
+
+    fun setThemeMode(mode: AppThemeMode) = coordinator.setThemeMode(mode)
+
+    fun setDefaultBandwidthMode(mode: BandwidthMode) = coordinator.setDefaultBandwidthMode(mode)
 
     fun saveDevice(peer: PeerDevice, customName: String? = null) {
         viewModelScope.launch { repo.saveDevice(peer, customName) }
@@ -122,10 +137,17 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun switchCamera() = coordinator.switchCamera()
     fun toggleSpeakerphone() = coordinator.toggleSpeakerphone()
     fun setBandwidthMode(mode: BandwidthMode) = coordinator.setBandwidthMode(mode)
+    fun setVideoFilterMode(mode: VideoFilterMode) = coordinator.setVideoFilterMode(mode)
+    fun captureRemoteSnapshot(onResult: (Boolean, String?) -> Unit) = coordinator.captureRemoteSnapshot(onResult)
+    fun setLullabyMode(mode: LullabyMode) = coordinator.setLullabyMode(mode)
+    fun sendStationCommand(commandType: String, commandValue: String) =
+        coordinator.sendStationCommand(commandType, commandValue)
 
     fun startTvCast() = coordinator.startTvCast()
     fun stopTvCast() = coordinator.stopTvCast()
-    fun getTvCastUrl(): String = "http://${localIp.value}:${TvCastServer.TV_PORT}"
+    fun getTvCastUrl(): String = "http://${localIp.value}:${TvCastServer.TV_PORT}/tv"
+    fun getWebCallUrl(): String = "http://${localIp.value}:${TvCastServer.TV_PORT}/call"
+    fun getBabyWebUrl(): String = "http://${localIp.value}:${TvCastServer.TV_PORT}/baby"
 
     fun armBabyStation() = coordinator.armBabyStation()
     fun disarmBabyStation() = coordinator.disarmBabyStation()
@@ -164,6 +186,18 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun setAlarmSoundOverride(enabled: Boolean) {
         viewModelScope.launch {
             repo.preferences.updateBabyConfig { it.copy(alarmSoundOverride = enabled) }
+        }
+    }
+
+    fun setCribRoiFocus(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.preferences.updateBabyConfig { it.copy(cribRoiFocus = enabled) }
+        }
+    }
+
+    fun setAutoLullabyOnCry(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.preferences.updateBabyConfig { it.copy(autoLullabyOnCry = enabled) }
         }
     }
 
