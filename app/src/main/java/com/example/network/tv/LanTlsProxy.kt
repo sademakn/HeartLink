@@ -1,14 +1,19 @@
 package com.example.network.tv
 
 import android.util.Log
+import com.example.network.discovery.LanPortAllocator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
@@ -30,17 +35,17 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 /**
- * Pure-Kotlin / Java-stdlib TLS reverse proxy (HTTPS + WSS on port 8443 -> HTTP + WS on 127.0.0.1:8080).
- * Solves browser Secure-Context restrictions (navigator.mediaDevices.getUserMedia) on local LAN IPs
- * across Chrome, Safari, Edge, and iOS without requiring any external CA or internet access.
+ * Pure-Kotlin / Java-stdlib TLS reverse proxy (HTTPS + WSS on 8443+ -> HTTP + WS on 127.0.0.1:targetHttpPort).
+ * Automatically falls back to the next free port (8444, 8445, ...) if the preferred port is occupied.
  */
 class LanTlsProxy(
-    private val httpsPort: Int = DEFAULT_HTTPS_PORT,
-    private val targetHttpPort: Int = TvCastServer.TV_PORT
+    private val preferredHttpsPort: Int = DEFAULT_HTTPS_PORT,
+    @Volatile private var targetHttpPort: Int = TvCastServer.TV_PORT
 ) {
     companion object {
         private const val TAG = "LanTlsProxy"
         const val DEFAULT_HTTPS_PORT = 8443
+        private const val MAX_PORT_ATTEMPTS = 64
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -55,14 +60,28 @@ class LanTlsProxy(
     private var currentCertIp: String = ""
 
     @Volatile
+    private var currentExcludedPorts: Set<Int> = emptySet()
+
+    private val _activeHttpsPort = MutableStateFlow(preferredHttpsPort)
+    val activeHttpsPort: StateFlow<Int> = _activeHttpsPort.asStateFlow()
+
+    @Volatile
     var latestCertDer: ByteArray? = null
         private set
 
     @Synchronized
-    fun startOrUpdateIp(lanIp: String) {
+    fun startOrUpdateIp(
+        lanIp: String,
+        targetPort: Int = targetHttpPort,
+        excludedPorts: Set<Int> = currentExcludedPorts
+    ) {
         val cleanIp = lanIp.trim()
-        if (acceptJob?.isActive == true && cleanIp == currentCertIp) return
-        if (acceptJob?.isActive == true && (cleanIp.isBlank() || cleanIp == "0.0.0.0")) return
+        val targetChanged = targetPort != targetHttpPort
+        targetHttpPort = targetPort
+        currentExcludedPorts = excludedPorts
+
+        if (acceptJob?.isActive == true && !targetChanged && cleanIp == currentCertIp) return
+        if (acceptJob?.isActive == true && !targetChanged && (cleanIp.isBlank() || cleanIp == "0.0.0.0")) return
 
         stop()
         currentCertIp = cleanIp
@@ -70,8 +89,11 @@ class LanTlsProxy(
             runCatching {
                 val bundle = SelfSignedCertGenerator.createTlsBundle(cleanIp)
                 latestCertDer = bundle.certificate.encoded
-                val srv = bundle.sslContext.serverSocketFactory
-                    .createServerSocket(httpsPort, 64, InetAddress.getByName("0.0.0.0")) as SSLServerSocket
+                val srv = bindWithFallback(bundle.sslContext, preferredHttpsPort, excludedPorts)
+                if (srv == null) {
+                    Log.e(TAG, "Unable to bind LAN TLS proxy on any port starting at $preferredHttpsPort")
+                    return@launch
+                }
                 val wantedProtocols = srv.supportedProtocols
                     .filter { it == "TLSv1.2" || it == "TLSv1.3" }
                     .toTypedArray()
@@ -79,7 +101,8 @@ class LanTlsProxy(
                     srv.enabledProtocols = wantedProtocols
                 }
                 serverSocket = srv
-                Log.i(TAG, "LAN HTTPS/WSS TLS proxy listening on :$httpsPort (SAN IP=$cleanIp)")
+                _activeHttpsPort.value = srv.localPort
+                Log.i(TAG, "LAN HTTPS/WSS TLS proxy listening on :${srv.localPort} -> :$targetHttpPort (SAN IP=$cleanIp)")
 
                 while (isActive && !srv.isClosed) {
                     val client = runCatching { srv.accept() as SSLSocket }.getOrNull() ?: break
@@ -89,6 +112,39 @@ class LanTlsProxy(
                 Log.e(TAG, "Failed running LAN TLS proxy: ${it.message}")
             }
         }
+    }
+
+    private fun bindWithFallback(
+        sslContext: SSLContext,
+        startPort: Int,
+        excludedPorts: Set<Int>
+    ): SSLServerSocket? {
+        val firstCandidate = LanPortAllocator.findAvailablePort(
+            preferredPort = startPort,
+            maxAttempts = MAX_PORT_ATTEMPTS,
+            excludedPorts = excludedPorts
+        )
+        val candidates = buildList {
+            add(firstCandidate)
+            for (offset in 0 until MAX_PORT_ATTEMPTS) {
+                val p = startPort + offset
+                if (p in 1024..65535 && p !in excludedPorts && p != firstCandidate) {
+                    add(p)
+                }
+            }
+            add(0) // Ephemeral fallback if entire block is occupied
+        }
+
+        val bindAddr = InetAddress.getByName("0.0.0.0")
+        for (candidate in candidates) {
+            try {
+                return sslContext.serverSocketFactory
+                    .createServerSocket(candidate, 64, bindAddr) as SSLServerSocket
+            } catch (e: IOException) {
+                Log.w(TAG, "HTTPS port $candidate unavailable (${e.message}), trying next...")
+            }
+        }
+        return null
     }
 
     private fun handleTlsClient(client: SSLSocket) {

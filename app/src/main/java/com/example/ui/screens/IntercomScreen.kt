@@ -79,6 +79,7 @@ import com.example.ui.theme.StatusOnline
 fun IntercomScreen(
     identity: DeviceIdentity,
     localIp: String,
+    signalingPort: Int,
     webCallUrl: String,
     webConnected: Boolean,
     isBroadcasting: Boolean,
@@ -141,6 +142,7 @@ fun IntercomScreen(
             DeviceIdentityCard(
                 identity = identity,
                 localIp = localIp,
+                signalingPort = signalingPort,
                 isBroadcasting = isBroadcasting,
                 onEditNickname = { showEditNicknameDialog = true }
             )
@@ -435,6 +437,7 @@ private fun StudioTopHeader(
 private fun DeviceIdentityCard(
     identity: DeviceIdentity,
     localIp: String,
+    signalingPort: Int,
     isBroadcasting: Boolean,
     onEditNickname: () -> Unit
 ) {
@@ -496,7 +499,7 @@ private fun DeviceIdentityCard(
                         }
                     }
                     Text(
-                        text = "${strings.localIpLabel}: $localIp:8989",
+                        text = "${strings.localIpLabel}: $localIp:$signalingPort",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -817,7 +820,7 @@ private fun ManualIpDialog(
     val strings = LocalAppStrings.current
     var ipText by remember { mutableStateOf("192.168.1.") }
     var nameText by remember { mutableStateOf("") }
-    val valid = NetworkUtils.isValidIpv4(ipText)
+    val valid = NetworkUtils.parseIpv4AndPort(ipText) != null
 
     AlertDialog(
         onDismissRequest = onDismiss,

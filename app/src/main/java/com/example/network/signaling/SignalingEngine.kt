@@ -2,6 +2,7 @@ package com.example.network.signaling
 
 import android.util.Log
 import com.example.core.model.SignalingMessage
+import com.example.network.discovery.LanPortAllocator
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import io.ktor.client.HttpClient
@@ -14,6 +15,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO as ServerCIO
 import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.origin
 import io.ktor.server.response.respondText
@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -51,6 +54,7 @@ class SignalingEngine {
     companion object {
         private const val TAG = "SignalingEngine"
         const val SIGNALING_PORT = 8989
+        private const val MAX_PORT_ATTEMPTS = 64
     }
 
     private val moshi: Moshi = Moshi.Builder()
@@ -60,6 +64,7 @@ class SignalingEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var server: EmbeddedServer<*, *>? = null
+    private var startJob: Job? = null
     private val activeInboundSessions = ConcurrentHashMap<String, DefaultWebSocketSession>()
     private val activeOutboundSessions = ConcurrentHashMap<String, DefaultWebSocketSession>()
 
@@ -84,57 +89,119 @@ class SignalingEngine {
     )
     val incomingMessages: SharedFlow<IncomingSignalingPacket> = _incomingMessages.asSharedFlow()
 
+    private val _activePort = MutableStateFlow(SIGNALING_PORT)
+    val activePort: StateFlow<Int> = _activePort.asStateFlow()
+
     private val _isServerRunning = MutableStateFlow(false)
     val isServerRunning: StateFlow<Boolean> = _isServerRunning.asStateFlow()
 
-    fun startServer(port: Int = SIGNALING_PORT) {
-        if (server != null) return
-        scope.launch {
-            runCatching {
-                val created = embeddedServer(ServerCIO, host = "0.0.0.0", port = port) {
-                    install(ServerWebSockets)
-                    routing {
-                        get("/health") {
-                            call.respondText("HEARTHLINK_OK", ContentType.Text.Plain, HttpStatusCode.OK)
+    @Synchronized
+    fun startServer(
+        port: Int = SIGNALING_PORT,
+        excludedPorts: Set<Int> = emptySet(),
+        onPortBound: ((Int) -> Unit)? = null
+    ) {
+        if (server != null || startJob?.isActive == true) {
+            if (server != null) onPortBound?.invoke(_activePort.value)
+            return
+        }
+        startJob = scope.launch {
+            val triedPorts = excludedPorts.toMutableSet()
+            var boundPort: Int? = null
+            var boundServer: EmbeddedServer<*, *>? = null
+
+            for (attempt in 0 until MAX_PORT_ATTEMPTS) {
+                if (!isActive) break
+                val candidate = LanPortAllocator.findAvailablePort(
+                    preferredPort = port + attempt,
+                    maxAttempts = MAX_PORT_ATTEMPTS,
+                    excludedPorts = triedPorts
+                )
+                triedPorts.add(candidate)
+
+                val createdResult = runCatching {
+                    embeddedServer(
+                        ServerCIO,
+                        configure = {
+                            connector {
+                                host = "0.0.0.0"
+                                this.port = candidate
+                            }
                         }
-                        webSocket("/ws") {
-                            val remoteHost = call.request.origin.remoteHost
-                            var registeredKey = remoteHost
-                            activeInboundSessions[registeredKey] = this
-                            try {
-                                incoming.consumeEach { frame ->
-                                    if (frame is Frame.Text) {
-                                        val text = frame.readText()
-                                        val msg = runCatching { adapter.fromJson(text) }.getOrNull()
-                                        if (msg != null) {
-                                            registeredKey = msg.senderIp.ifBlank { remoteHost }
-                                            activeInboundSessions[registeredKey] = this
-                                            activeInboundSessions[msg.senderId] = this
-                                            _incomingMessages.emit(IncomingSignalingPacket(msg, remoteHost))
+                    ) {
+                        install(ServerWebSockets)
+                        routing {
+                            get("/health") {
+                                call.respondText("HEARTHLINK_OK", ContentType.Text.Plain, HttpStatusCode.OK)
+                            }
+                            webSocket("/ws") {
+                                val remoteHost = call.request.origin.remoteHost
+                                var registeredKey = remoteHost
+                                activeInboundSessions[registeredKey] = this
+                                try {
+                                    incoming.consumeEach { frame ->
+                                        if (frame is Frame.Text) {
+                                            val text = frame.readText()
+                                            val msg = runCatching { adapter.fromJson(text) }.getOrNull()
+                                            if (msg != null) {
+                                                registeredKey = msg.senderIp.ifBlank { remoteHost }
+                                                activeInboundSessions[registeredKey] = this
+                                                activeInboundSessions[msg.senderId] = this
+                                                _incomingMessages.emit(IncomingSignalingPacket(msg, remoteHost))
+                                            }
                                         }
                                     }
+                                } catch (e: Exception) {
+                                    Log.d(TAG, "Inbound WS closed from $remoteHost: ${e.message}")
+                                } finally {
+                                    activeInboundSessions.remove(registeredKey, this)
                                 }
-                            } catch (e: Exception) {
-                                Log.d(TAG, "Inbound WS closed from $remoteHost: ${e.message}")
-                            } finally {
-                                activeInboundSessions.remove(registeredKey, this)
                             }
                         }
                     }
                 }
-                server = created
+
+                val created = createdResult.getOrNull()
+                if (created == null) {
+                    Log.w(TAG, "Signaling failed creating server on :$candidate -> ${createdResult.exceptionOrNull()?.message}")
+                    continue
+                }
+
+                val startedOk = runCatching {
+                    created.start(wait = false)
+                    val connectors = created.engine.resolvedConnectors()
+                    connectors.firstOrNull()?.port ?: candidate
+                }
+
+                if (startedOk.isSuccess) {
+                    boundPort = startedOk.getOrThrow()
+                    boundServer = created
+                    break
+                } else {
+                    Log.w(TAG, "Signaling bind failed on :$candidate (${startedOk.exceptionOrNull()?.message}), trying next port...")
+                    runCatching { created.stop(50, 100) }
+                }
+            }
+
+            if (isActive && boundServer != null && boundPort != null) {
+                server = boundServer
+                _activePort.value = boundPort
                 _isServerRunning.value = true
-                created.start(wait = false)
-                Log.i(TAG, "Local Ktor signaling server started on port $port")
-            }.onFailure {
+                onPortBound?.invoke(boundPort)
+                Log.i(TAG, "Local Ktor signaling server started on port $boundPort")
+            } else {
+                runCatching { boundServer?.stop(50, 100) }
                 _isServerRunning.value = false
                 server = null
-                Log.e(TAG, "Failed to start Ktor signaling server: ${it.message}")
+                Log.e(TAG, "Failed to start Ktor signaling server after $MAX_PORT_ATTEMPTS attempts")
             }
         }
     }
 
+    @Synchronized
     fun stopServer() {
+        startJob?.cancel()
+        startJob = null
         runCatching {
             server?.stop(200, 500)
         }
@@ -156,7 +223,13 @@ class SignalingEngine {
         targetPort: Int = SIGNALING_PORT,
         message: SignalingMessage
     ): Boolean = withContext(Dispatchers.IO) {
-        val json = adapter.toJson(message)
+        val currentBoundPort = _activePort.value
+        val normalizedMsg = if (message.senderPort == SIGNALING_PORT && currentBoundPort != SIGNALING_PORT) {
+            message.copy(senderPort = currentBoundPort)
+        } else {
+            message
+        }
+        val json = adapter.toJson(normalizedMsg)
         val key = "$targetIp:$targetPort"
 
         // 1. Try existing outbound session

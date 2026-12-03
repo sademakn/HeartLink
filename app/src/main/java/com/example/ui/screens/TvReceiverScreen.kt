@@ -41,6 +41,7 @@ import com.example.ui.theme.StatusOnline
 fun TvReceiverScreen(
     identity: DeviceIdentity,
     localIp: String,
+    signalingPort: Int,
     isBroadcasting: Boolean,
     onExitTvMode: () -> Unit
 ) {
@@ -111,7 +112,7 @@ fun TvReceiverScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "${identity.nickname} • $localIp:8989" + if (isBroadcasting) " (mDNS)" else "",
+                            text = "${identity.nickname} • $localIp:$signalingPort" + if (isBroadcasting) " (mDNS)" else "",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }

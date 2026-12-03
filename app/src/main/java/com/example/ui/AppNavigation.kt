@@ -114,6 +114,9 @@ fun HearthLinkRoot(
     val webConnected by viewModel.webConnected.collectAsStateWithLifecycle()
     val parentTalking by viewModel.parentTalkingToStation.collectAsStateWithLifecycle()
     val localIp by viewModel.localIp.collectAsStateWithLifecycle()
+    val activeSignalingPort by viewModel.activeSignalingPort.collectAsStateWithLifecycle()
+    val activeHttpPort by viewModel.activeHttpPort.collectAsStateWithLifecycle()
+    val activeHttpsPort by viewModel.activeHttpsPort.collectAsStateWithLifecycle()
     val subscribedStationIds by viewModel.subscribedStationIds.collectAsStateWithLifecycle()
     val subscribedWatchers by viewModel.subscribedWatchers.collectAsStateWithLifecycle()
     val isBroadcasting by viewModel.isBroadcasting.collectAsStateWithLifecycle()
@@ -218,7 +221,8 @@ fun HearthLinkRoot(
                             IntercomScreen(
                                 identity = identity,
                                 localIp = localIp,
-                                webCallUrl = viewModel.getWebCallUrl(),
+                                signalingPort = activeSignalingPort,
+                                webCallUrl = "https://$localIp:$activeHttpsPort/call",
                                 webConnected = webConnected,
                                 isBroadcasting = isBroadcasting,
                                 isScanning = isScanning,
@@ -256,7 +260,7 @@ fun HearthLinkRoot(
                                 isArmed = isArmed,
                                 isBlackoutMode = isBlackout,
                                 subscribedWatchersCount = subscribedWatchers.size,
-                                babyWebUrl = viewModel.getBabyWebUrl(),
+                                babyWebUrl = "https://$localIp:$activeHttpsPort/baby",
                                 webConnected = webConnected,
                                 callState = callState,
                                 config = babyConfig,
@@ -366,6 +370,7 @@ fun HearthLinkRoot(
             TvReceiverScreen(
                 identity = identity,
                 localIp = localIp,
+                signalingPort = activeSignalingPort,
                 isBroadcasting = isBroadcasting,
                 onExitTvMode = { viewModel.setTvModeEnabled(false) }
             )
@@ -384,7 +389,7 @@ fun HearthLinkRoot(
                 eglBase = viewModel.eglBase,
                 isTvCasting = isTvCasting,
                 tvConnected = tvConnected,
-                tvCastUrl = viewModel.getTvCastUrl(),
+                tvCastUrl = "http://$localIp:$activeHttpPort/tv",
                 parentTalkingToStation = parentTalking,
                 videoFilterMode = videoFilterMode,
                 onAccept = viewModel::acceptIncomingCall,

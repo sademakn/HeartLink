@@ -2,7 +2,7 @@ package com.example.network.tv
 
 object WebPortalHtml {
 
-    fun buildCallPortalHtml(hostName: String): String {
+    fun buildCallPortalHtml(hostName: String, httpsPort: Int = LanTlsProxy.DEFAULT_HTTPS_PORT): String {
         val safeHost = hostName.replace("<", "&lt;").replace(">", "&gt;")
         return """
 <!DOCTYPE html>
@@ -155,7 +155,7 @@ object WebPortalHtml {
     <div id="httpWarn" class="warn-box">
       <div>Your browser blocks camera/mic over plain <b>http://</b>. Switch to HearthLink's built-in local HTTPS link to unlock full video &amp; mic:</div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
-        <button class="btn-primary" style="flex:1;padding:10px 12px;" onclick="switchToHttps()">Open Secure HTTPS (:8443)</button>
+        <button class="btn-primary" style="flex:1;padding:10px 12px;" onclick="switchToHttps()">Open Secure HTTPS (:$httpsPort)</button>
       </div>
       <div style="margin-top:8px;font-size:11px;opacity:0.85;">
         Or on Laptop Chrome HTTP: open <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code> and add <code id="originTip"></code>
@@ -206,7 +206,7 @@ object WebPortalHtml {
   let currentMode = 'video';
 
   function switchToHttps() {
-    location.href = 'https://' + location.hostname + ':8443' + location.pathname;
+    location.href = 'https://' + location.hostname + ':$httpsPort' + location.pathname;
   }
 
   async function initDevices() {
@@ -422,7 +422,7 @@ object WebPortalHtml {
         """.trimIndent()
     }
 
-    fun buildBabyPortalHtml(stationName: String): String {
+    fun buildBabyPortalHtml(stationName: String, httpsPort: Int = LanTlsProxy.DEFAULT_HTTPS_PORT): String {
         val safeName = stationName.replace("<", "&lt;").replace(">", "&gt;")
         return """
 <!DOCTYPE html>
@@ -532,7 +532,7 @@ object WebPortalHtml {
     <div id="alertBox" class="alert-banner"></div>
     <div id="babyHttpWarn" class="warn-box">
       <div>For Push-to-Talk microphone in a browser, switch to the built-in local HTTPS link:</div>
-      <button class="btn-primary" style="width:100%;margin-top:8px;padding:10px 12px;" onclick="location.href='https://'+location.hostname+':8443/baby'">Open Secure HTTPS (:8443)</button>
+      <button class="btn-primary" style="width:100%;margin-top:8px;padding:10px 12px;" onclick="location.href='https://'+location.hostname+':$httpsPort/baby'">Open Secure HTTPS (:$httpsPort)</button>
     </div>
 
     <video id="nurseryVideo" autoplay playsinline></video>

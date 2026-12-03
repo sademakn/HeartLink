@@ -20,6 +20,25 @@ object NetworkUtils {
 
     fun isValidIpv4(ip: String): Boolean = IPV4_REGEX.matches(ip.trim())
 
+    /**
+     * Parses either `192.168.1.14` or `192.168.1.14:8990`.
+     * Returns `(ip, explicitPortOrNull)` or `null` if invalid.
+     */
+    fun parseIpv4AndPort(input: String): Pair<String, Int?>? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+        val colonIdx = trimmed.indexOf(':')
+        if (colonIdx < 0) {
+            return if (IPV4_REGEX.matches(trimmed)) trimmed to null else null
+        }
+        val ip = trimmed.substring(0, colonIdx).trim()
+        val portStr = trimmed.substring(colonIdx + 1).trim()
+        if (!IPV4_REGEX.matches(ip)) return null
+        val port = portStr.toIntOrNull() ?: return null
+        if (port !in 1..65535) return null
+        return ip to port
+    }
+
     fun isOnWifiOrEthernet(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false

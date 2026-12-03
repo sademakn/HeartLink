@@ -134,15 +134,34 @@ class IntercomRepository(
     }
 
     suspend fun addOrVerifyManualIp(ip: String, nickname: String, port: Int = SignalingEngine.SIGNALING_PORT): Boolean {
-        val cleanIp = ip.trim()
-        if (!NetworkUtils.isValidIpv4(cleanIp)) return false
-        val reachable = signalingEngine.pingPeer(cleanIp, port)
+        val parsed = NetworkUtils.parseIpv4AndPort(ip) ?: return false
+        val cleanIp = parsed.first
+        val explicitPort = parsed.second
+        val resolvedPort: Int
+        val reachable: Boolean
+        if (explicitPort != null) {
+            resolvedPort = explicitPort
+            reachable = signalingEngine.pingPeer(cleanIp, explicitPort)
+        } else {
+            val candidates = (0..4).map { port + it }
+            val probeResults = coroutineScope {
+                candidates.map { candidatePort ->
+                    async(Dispatchers.IO) {
+                        candidatePort to signalingEngine.pingPeer(cleanIp, candidatePort)
+                    }
+                }.awaitAll()
+            }
+            val foundPort = probeResults.firstOrNull { it.second }?.first
+            reachable = foundPort != null
+            resolvedPort = foundPort ?: port
+        }
+
         val id = "manual-$cleanIp"
         val peer = PeerDevice(
             deviceId = id,
             nickname = nickname.trim().ifEmpty { "Device ($cleanIp)" },
             ipAddress = cleanIp,
-            port = port,
+            port = resolvedPort,
             role = DeviceRole.INTERCOM,
             isSaved = false,
             isOnline = reachable,
@@ -155,12 +174,13 @@ class IntercomRepository(
             val localIp = NetworkUtils.getLocalLanIpAddress()
             signalingEngine.sendMessage(
                 targetIp = cleanIp,
-                targetPort = port,
+                targetPort = resolvedPort,
                 message = SignalingMessage(
                     type = SignalingType.HEARTBEAT,
                     senderId = identity.uuid,
                     senderName = identity.nickname,
                     senderIp = localIp,
+                    senderPort = signalingEngine.activePort.value,
                     senderRole = identity.role.name
                 )
             )

@@ -17,7 +17,6 @@ import com.example.core.model.PeerDevice
 import com.example.core.model.VideoFilterMode
 import com.example.data.local.BabyMonitorConfig
 import com.example.data.local.DeviceIdentity
-import com.example.network.tv.TvCastServer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +44,9 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     val webConnected: StateFlow<Boolean> = coordinator.tvCastServer.webConnected
     val parentTalkingToStation: StateFlow<Boolean> = coordinator.parentTalkingToStation
     val localIp: StateFlow<String> = coordinator.localIp
+    val activeSignalingPort: StateFlow<Int> = repo.signalingEngine.activePort
+    val activeHttpPort: StateFlow<Int> = coordinator.tvCastServer.activeHttpPort
+    val activeHttpsPort: StateFlow<Int> = coordinator.tvCastServer.activeHttpsPort
     val subscribedStationIds: StateFlow<Set<String>> = coordinator.subscribedStationIds
     val subscribedWatchers: StateFlow<Set<String>> = coordinator.subscribedWatchers
     val isBroadcasting: StateFlow<Boolean> = repo.nsdDiscovery.isBroadcasting
@@ -105,7 +107,7 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
             _manualIpStatus.value = if (ok) {
                 "Connected to $ip on LAN"
             } else {
-                "Added $ip (device offline or unreachable on port 8989)"
+                "Added $ip (device offline or unreachable on LAN)"
             }
         }
     }
@@ -145,9 +147,9 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
 
     fun startTvCast() = coordinator.startTvCast()
     fun stopTvCast() = coordinator.stopTvCast()
-    fun getTvCastUrl(): String = "http://${localIp.value}:${TvCastServer.TV_PORT}/tv"
-    fun getWebCallUrl(): String = "https://${localIp.value}:${TvCastServer.HTTPS_PORT}/call"
-    fun getBabyWebUrl(): String = "https://${localIp.value}:${TvCastServer.HTTPS_PORT}/baby"
+    fun getTvCastUrl(): String = "http://${localIp.value}:${activeHttpPort.value}/tv"
+    fun getWebCallUrl(): String = "https://${localIp.value}:${activeHttpsPort.value}/call"
+    fun getBabyWebUrl(): String = "https://${localIp.value}:${activeHttpsPort.value}/baby"
 
     fun armBabyStation() = coordinator.armBabyStation()
     fun disarmBabyStation() = coordinator.disarmBabyStation()

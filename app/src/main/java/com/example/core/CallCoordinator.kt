@@ -138,9 +138,15 @@ class CallCoordinator(
             val id = repository.preferences.ensureDeviceIdentity()
             val myIp = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpAddress() }
             _localIp.value = myIp
-            repository.signalingEngine.startServer(SignalingEngine.SIGNALING_PORT)
-            tvCastServer.start(id.nickname, TvCastServer.TV_PORT, myIp)
-            repository.nsdDiscovery.start(id.uuid, id.nickname, id.role, SignalingEngine.SIGNALING_PORT)
+            repository.signalingEngine.startServer(SignalingEngine.SIGNALING_PORT) { boundSigPort ->
+                repository.nsdDiscovery.start(id.uuid, id.nickname, id.role, boundSigPort)
+                tvCastServer.start(
+                    callerName = id.nickname,
+                    port = TvCastServer.TV_PORT,
+                    lanIp = myIp,
+                    excludedPorts = setOf(boundSigPort)
+                )
+            }
             IntercomForegroundService.startOrUpdate(context, isStationArmed = _isBabyStationArmed.value)
         }
     }
@@ -190,7 +196,12 @@ class CallCoordinator(
             repository.preferences.updateNickname(nickname)
             val updated = repository.preferences.identityFlow.first()
             tvCastServer.updateHostName(updated.nickname)
-            repository.nsdDiscovery.updateRegistration(updated.uuid, updated.nickname, updated.role)
+            repository.nsdDiscovery.updateRegistration(
+                updated.uuid,
+                updated.nickname,
+                updated.role,
+                repository.signalingEngine.activePort.value
+            )
         }
     }
 
@@ -198,7 +209,12 @@ class CallCoordinator(
         scope.launch {
             repository.preferences.setTvModeEnabled(enabled)
             val updated = repository.preferences.identityFlow.first()
-            repository.nsdDiscovery.updateRegistration(updated.uuid, updated.nickname, updated.role)
+            repository.nsdDiscovery.updateRegistration(
+                updated.uuid,
+                updated.nickname,
+                updated.role,
+                repository.signalingEngine.activePort.value
+            )
         }
     }
 
@@ -492,7 +508,12 @@ class CallCoordinator(
         val active = _callState.value as? CallState.Active ?: return
         val myIp = NetworkUtils.getLocalLanIpAddress()
         _localIp.value = myIp
-        tvCastServer.start(active.peer.nickname, TvCastServer.TV_PORT, myIp)
+        tvCastServer.start(
+            callerName = active.peer.nickname,
+            port = TvCastServer.TV_PORT,
+            lanIp = myIp,
+            excludedPorts = setOf(repository.signalingEngine.activePort.value)
+        )
         _isTvCasting.value = true
     }
 
@@ -551,7 +572,12 @@ class CallCoordinator(
         scope.launch {
             repository.preferences.updateRole(DeviceRole.BABY_STATION)
             val id = repository.preferences.identityFlow.first()
-            repository.nsdDiscovery.updateRegistration(id.uuid, id.nickname, DeviceRole.BABY_STATION)
+            repository.nsdDiscovery.updateRegistration(
+                id.uuid,
+                id.nickname,
+                DeviceRole.BABY_STATION,
+                repository.signalingEngine.activePort.value
+            )
         }
         startBabyStationAudioCryMonitor()
         IntercomForegroundService.startOrUpdate(context, isStationArmed = true)
@@ -568,7 +594,12 @@ class CallCoordinator(
             val targetRole = if (identity.value.tvModeEnabled) DeviceRole.TV_RECEIVER else DeviceRole.INTERCOM
             repository.preferences.updateRole(targetRole)
             val id = repository.preferences.identityFlow.first()
-            repository.nsdDiscovery.updateRegistration(id.uuid, id.nickname, targetRole)
+            repository.nsdDiscovery.updateRegistration(
+                id.uuid,
+                id.nickname,
+                targetRole,
+                repository.signalingEngine.activePort.value
+            )
         }
         IntercomForegroundService.startOrUpdate(context, isStationArmed = false)
     }
@@ -721,18 +752,19 @@ class CallCoordinator(
                             incomingIsWebGuest = false
                             cryDetector.stop()
 
+                            val httpPort = tvCastServer.activeHttpPort.value
                             val peer = PeerDevice(
                                 deviceId = "web-baby",
                                 nickname = pkt.guestName ?: "Web Parent",
                                 ipAddress = localIp.value,
-                                port = TvCastServer.TV_PORT,
+                                port = httpPort,
                                 isOnline = true
                             )
                             _callState.value = CallState.Connecting(callId, peer, isVideo = true, isBabyFeed = false)
 
                             val currentId = identity.value
                             webRtcManager.startSession(
-                                callbacks = createWebRtcCallbacks(callId, "web-baby", TvCastServer.TV_PORT, isWebGuest = true),
+                                callbacks = createWebRtcCallbacks(callId, "web-baby", httpPort, isWebGuest = true),
                                 isVideo = true,
                                 startMicMuted = false,
                                 bandwidthMode = currentId.bandwidthMode,
@@ -752,7 +784,7 @@ class CallCoordinator(
                                 peerId = "web-guest",
                                 peerName = pkt.guestName ?: "Web Guest",
                                 peerIp = "Browser LAN",
-                                peerPort = TvCastServer.TV_PORT,
+                                peerPort = tvCastServer.activeHttpPort.value,
                                 isVideo = pkt.isVideo
                             )
                             if (identity.value.tvModeEnabled) {
