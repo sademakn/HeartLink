@@ -3,6 +3,7 @@ package com.example.network.signaling
 import android.util.Log
 import com.example.core.model.SignalingMessage
 import com.example.network.discovery.LanPortAllocator
+import com.example.network.security.LanSecurityManager
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import io.ktor.client.HttpClient
@@ -57,11 +58,14 @@ data class IncomingSignalingPacket(
     val remoteHost: String
 )
 
-class SignalingEngine {
+class SignalingEngine(
+    val securityManager: LanSecurityManager = LanSecurityManager()
+) {
     companion object {
         private const val TAG = "SignalingEngine"
         const val SIGNALING_PORT = 8989
         private const val MAX_PORT_ATTEMPTS = 64
+        private const val MAX_WS_PAYLOAD_CHARS = 262_144
     }
 
     private val moshi: Moshi = Moshi.Builder()
@@ -82,7 +86,7 @@ class SignalingEngine {
         install(ClientWebSockets)
         install(HttpTimeout) {
             connectTimeoutMillis = 2500
-            requestTimeoutMillis = 3000
+            requestTimeoutMillis = 120_000
         }
     }
 
@@ -142,10 +146,31 @@ class SignalingEngine {
                         install(ServerWebSockets)
                         routing {
                             get("/health") {
+                                val remoteHost = call.request.origin.remoteHost
+                                if (!securityManager.allowRequestFrom(remoteHost, maxRequestsPer10Sec = 120)) {
+                                    call.respond(HttpStatusCode.TooManyRequests)
+                                    return@get
+                                }
                                 call.respondText("HEARTHLINK_OK", ContentType.Text.Plain, HttpStatusCode.OK)
                             }
                             get("/chat-media/{mediaId}") {
+                                val remoteHost = call.request.origin.remoteHost
+                                if (!securityManager.allowRequestFrom(remoteHost, maxRequestsPer10Sec = 80)) {
+                                    call.respond(HttpStatusCode.TooManyRequests)
+                                    return@get
+                                }
                                 val mediaId = call.parameters["mediaId"]
+                                if (!securityManager.isValidMediaId(mediaId)) {
+                                    call.respond(HttpStatusCode.BadRequest)
+                                    return@get
+                                }
+                                val tsStr = call.request.queryParameters["ts"]
+                                val nonce = call.request.queryParameters["nonce"]
+                                val sig = call.request.queryParameters["sig"]
+                                if (!securityManager.verifyMediaRequest(mediaId, tsStr, nonce, sig)) {
+                                    call.respond(HttpStatusCode.Unauthorized)
+                                    return@get
+                                }
                                 val file = mediaId?.let { mediaFileProvider?.invoke(it) }
                                 if (file != null && file.exists() && file.isFile) {
                                     call.respondOutputStream(ContentType.Application.OctetStream, HttpStatusCode.OK) {
@@ -164,9 +189,13 @@ class SignalingEngine {
                                 try {
                                     incoming.consumeEach { frame ->
                                         if (frame is Frame.Text) {
+                                            if (!securityManager.allowRequestFrom(remoteHost, maxRequestsPer10Sec = 300)) {
+                                                return@consumeEach
+                                            }
                                             val text = frame.readText()
+                                            if (text.length > MAX_WS_PAYLOAD_CHARS) return@consumeEach
                                             val msg = runCatching { adapter.fromJson(text) }.getOrNull()
-                                            if (msg != null) {
+                                            if (msg != null && securityManager.verifyIncomingMessage(msg)) {
                                                 registeredKey = msg.senderIp.ifBlank { remoteHost }
                                                 activeInboundSessions[registeredKey] = this
                                                 activeInboundSessions[msg.senderId] = this
@@ -250,10 +279,11 @@ class SignalingEngine {
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             destFile.parentFile?.mkdirs()
-            val safeId = mediaId.replace(Regex("[^a-zA-Z0-9._-]"), "")
-            if (safeId.isBlank()) return@runCatching false
+            val safeId = mediaId.trim()
+            if (!securityManager.isValidMediaId(safeId)) return@runCatching false
+            val authQuery = securityManager.buildSignedMediaQuery(safeId)
             var ok = false
-            httpClient.prepareGet("http://$ip:$port/chat-media/$safeId").execute { response ->
+            httpClient.prepareGet("http://$ip:$port/chat-media/$safeId?$authQuery").execute { response ->
                 if (response.status != HttpStatusCode.OK) return@execute
                 val channel: ByteReadChannel = response.bodyAsChannel()
                 val buf = ByteArray(16 * 1024)
@@ -290,7 +320,8 @@ class SignalingEngine {
         } else {
             message
         }
-        val json = adapter.toJson(normalizedMsg)
+        val signedMsg = securityManager.signMessage(normalizedMsg)
+        val json = adapter.toJson(signedMsg)
         val key = "$targetIp:$targetPort"
 
         // 1. Try existing outbound session
@@ -330,9 +361,12 @@ class SignalingEngine {
             try {
                 session.incoming.consumeEach { frame ->
                     if (frame is Frame.Text) {
-                        val msg = runCatching { adapter.fromJson(frame.readText()) }.getOrNull()
-                        if (msg != null) {
-                            _incomingMessages.emit(IncomingSignalingPacket(msg, remoteHost))
+                        val text = frame.readText()
+                        if (text.length <= MAX_WS_PAYLOAD_CHARS) {
+                            val msg = runCatching { adapter.fromJson(text) }.getOrNull()
+                            if (msg != null && securityManager.verifyIncomingMessage(msg)) {
+                                _incomingMessages.emit(IncomingSignalingPacket(msg, remoteHost))
+                            }
                         }
                     }
                 }

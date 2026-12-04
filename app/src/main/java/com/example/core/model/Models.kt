@@ -120,9 +120,11 @@ data class ChatMessageEntity(
     val mediaFileName: String? = null,
     val mediaMimeType: String? = null,
     val mediaSizeBytes: Long = 0L,
-    val mediaStatus: String = "NONE", // NONE, READY, DOWNLOADING, REMOVED_BY_USER, REMOVED_EXPIRED, REMOVED_STORAGE_LIMIT, FAILED
+    val mediaStatus: String = "NONE", // NONE, READY, AVAILABLE_REMOTE, DOWNLOADING, REMOVED_BY_USER, REMOVED_EXPIRED, REMOVED_STORAGE_LIMIT, FAILED
+    val remoteHost: String? = null,
+    val remoteTransferPort: Int = 0,
     val reactionsCsv: String = "", // e.g. "deviceId:❤️,device2:👍"
-    val status: String = "SENT", // SENDING, SENT, DELIVERED, FAILED
+    val status: String = "SENT", // SENDING, SENT, DELIVERED, READ, FAILED
     val isRead: Boolean = false,
     val timestamp: Long = System.currentTimeMillis()
 )
@@ -227,6 +229,8 @@ object SignalingType {
     const val CHAT_GROUP_SYNC = "CHAT_GROUP_SYNC"
     const val CHAT_REACTION = "CHAT_REACTION"
     const val CHAT_MEDIA_REMOVED = "CHAT_MEDIA_REMOVED"
+    const val CHAT_DELIVERED = "CHAT_DELIVERED"
+    const val CHAT_READ = "CHAT_READ"
 }
 
 @JsonClass(generateAdapter = true)
@@ -271,6 +275,12 @@ data class SignalingMessage(
     val mediaFileName: String? = null,
     val mediaMimeType: String? = null,
     val mediaSizeBytes: Long? = null,
+    val senderTransferPort: Int? = null,
+    val messageIds: List<String>? = null,
+    val readUpToTimestamp: Long? = null,
+    val gossipPeers: List<String>? = null, // encoded "id|name|ip|port|role" for cross-router peer discovery
+    val sigNonce: String? = null,
+    val sigHmac: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
 

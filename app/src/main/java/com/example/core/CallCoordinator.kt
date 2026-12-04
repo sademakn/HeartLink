@@ -34,8 +34,11 @@ import com.example.data.local.BabyMonitorConfig
 import com.example.data.local.DeviceIdentity
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.IntercomRepository
+import com.example.network.discovery.LocalLanInterface
 import com.example.network.discovery.NetworkUtils
+import com.example.network.security.LanSecurityManager
 import com.example.network.signaling.SignalingEngine
+import com.example.network.transfer.LanTransferEngine
 import com.example.network.tv.BabyPortalBroadcast
 import com.example.network.tv.TvCastServer
 import com.example.network.tv.TvSignalingPacket
@@ -67,7 +70,9 @@ class CallCoordinator(
     val webRtcManager: LanWebRtcManager,
     val groupWebRtcManager: GroupWebRtcManager,
     val tvCastServer: TvCastServer,
-    val cryDetector: CryDetectorEngine
+    val cryDetector: CryDetectorEngine,
+    val securityManager: LanSecurityManager = LanSecurityManager(),
+    val lanTransferEngine: LanTransferEngine? = null
 ) {
     companion object {
         private const val TAG = "CallCoordinator"
@@ -98,6 +103,12 @@ class CallCoordinator(
 
     private val _localIp = MutableStateFlow("0.0.0.0")
     val localIp: StateFlow<String> = _localIp.asStateFlow()
+
+    private val _localInterfaces = MutableStateFlow<List<LocalLanInterface>>(emptyList())
+    val localInterfaces: StateFlow<List<LocalLanInterface>> = _localInterfaces.asStateFlow()
+
+    private val _portalToken = MutableStateFlow(securityManager.portalToken)
+    val portalToken: StateFlow<String> = _portalToken.asStateFlow()
 
     // Parent phone opt-in: which Baby Station deviceIds this phone wants alarm notifications from
     val subscribedStationIds: StateFlow<Set<String>> = repository.preferences.subscribedStationIdsFlow
@@ -146,6 +157,7 @@ class CallCoordinator(
     }
 
     init {
+        observeSecurityPasscode()
         observeSignaling()
         observeTvServer()
         observeWebPortal()
@@ -153,6 +165,16 @@ class CallCoordinator(
         observeBabyTelemetryBroadcast()
         observeLanRoomExpiry()
         syncSubscriptionsOnDiscovery()
+        observeCallStateForForegroundService()
+        observeOnlinePeersForChatSync()
+    }
+
+    private fun observeSecurityPasscode() {
+        scope.launch {
+            repository.preferences.identityFlow.collect { id ->
+                securityManager.setNetworkPasscode(id.networkPasscode)
+            }
+        }
     }
 
     @Volatile
@@ -164,15 +186,23 @@ class CallCoordinator(
         _exitRequested.value = false
         scope.launch {
             val id = repository.preferences.ensureDeviceIdentity()
-            val myIp = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpAddress() }
+            securityManager.setNetworkPasscode(id.networkPasscode)
+            val ifaces = withContext(Dispatchers.IO) { NetworkUtils.getAllLocalLanInterfaces() }
+            val myIp = ifaces.firstOrNull()?.ipAddress ?: "0.0.0.0"
+            _localInterfaces.value = ifaces
             _localIp.value = myIp
             repository.signalingEngine.startServer(SignalingEngine.SIGNALING_PORT) { boundSigPort ->
                 repository.nsdDiscovery.start(id.uuid, id.nickname, id.role, boundSigPort)
+                repository.udpDiscovery.start(id.uuid, id.nickname, id.role, boundSigPort)
                 tvCastServer.start(
                     callerName = id.nickname,
                     port = TvCastServer.TV_PORT,
                     lanIp = myIp,
                     excludedPorts = setOf(boundSigPort)
+                )
+                lanTransferEngine?.startServer(
+                    preferredPort = LanTransferEngine.DEFAULT_TRANSFER_PORT,
+                    excludedPorts = setOf(boundSigPort, TvCastServer.TV_PORT, TvCastServer.TV_PORT + 1)
                 )
             }
             IntercomForegroundService.startOrUpdate(context, isStationArmed = _isBabyStationArmed.value)
@@ -181,10 +211,13 @@ class CallCoordinator(
 
     fun refreshNetwork() {
         scope.launch {
-            val myIp = withContext(Dispatchers.IO) { NetworkUtils.getLocalLanIpAddress() }
+            val ifaces = withContext(Dispatchers.IO) { NetworkUtils.getAllLocalLanInterfaces() }
+            val myIp = ifaces.firstOrNull()?.ipAddress ?: "0.0.0.0"
+            _localInterfaces.value = ifaces
             _localIp.value = myIp
             tvCastServer.updateLanIp(myIp)
             repository.nsdDiscovery.refreshDiscovery()
+            repository.udpDiscovery.triggerBurst()
             repository.refreshHeartbeats()
         }
     }
@@ -216,7 +249,9 @@ class CallCoordinator(
         incomingIsGroupInvite = false
 
         repository.nsdDiscovery.stop()
+        repository.udpDiscovery.stop()
         repository.signalingEngine.stopServer()
+        lanTransferEngine?.stopServer()
         if (stopServiceToo) {
             IntercomForegroundService.stop(context)
         } else {
@@ -230,11 +265,18 @@ class CallCoordinator(
             repository.preferences.updateNickname(nickname)
             val updated = repository.preferences.identityFlow.first()
             tvCastServer.updateHostName(updated.nickname)
+            val sigPort = repository.signalingEngine.activePort.value
             repository.nsdDiscovery.updateRegistration(
                 updated.uuid,
                 updated.nickname,
                 updated.role,
-                repository.signalingEngine.activePort.value
+                sigPort
+            )
+            repository.udpDiscovery.updateIdentity(
+                updated.uuid,
+                updated.nickname,
+                updated.role,
+                sigPort
             )
         }
     }
@@ -243,11 +285,18 @@ class CallCoordinator(
         scope.launch {
             repository.preferences.setTvModeEnabled(enabled)
             val updated = repository.preferences.identityFlow.first()
+            val sigPort = repository.signalingEngine.activePort.value
             repository.nsdDiscovery.updateRegistration(
                 updated.uuid,
                 updated.nickname,
                 updated.role,
-                repository.signalingEngine.activePort.value
+                sigPort
+            )
+            repository.udpDiscovery.updateIdentity(
+                updated.uuid,
+                updated.nickname,
+                updated.role,
+                sigPort
             )
         }
     }
@@ -275,6 +324,17 @@ class CallCoordinator(
             repository.preferences.setChatRetentionDays(days)
             chatRepository.runRetentionAndCapMaintenance()
         }
+    }
+
+    fun setNetworkPasscode(passcode: String) {
+        scope.launch {
+            repository.preferences.setNetworkPasscode(passcode)
+            securityManager.setNetworkPasscode(passcode)
+        }
+    }
+
+    fun rotatePortalToken() {
+        _portalToken.value = securityManager.rotatePortalToken()
     }
 
     fun startCall(peer: PeerDevice, isVideo: Boolean, isBabyFeed: Boolean = false) {
@@ -880,7 +940,7 @@ class CallCoordinator(
     }
 
     private fun sendPttStateToStation(talking: Boolean) {
-        if (activePeerIp.isBlank()) return
+        if (!NetworkUtils.isValidIpv4(activePeerIp)) return
         scope.launch {
             val id = identity.value
             repository.signalingEngine.sendMessage(
@@ -940,7 +1000,12 @@ class CallCoordinator(
     fun startScreenShare(permissionData: Intent) {
         val active = _callState.value as? CallState.Active ?: return
         scope.launch {
-            IntercomForegroundService.awaitScreenShareForegroundReady(context)
+            val fgsReady = IntercomForegroundService.awaitScreenShareForegroundReady(context)
+            if (!fgsReady) {
+                Log.w(TAG, "MEDIA_PROJECTION foreground service unavailable; aborting screen share cleanly")
+                IntercomForegroundService.setScreenSharingForeground(context, false)
+                return@launch
+            }
             val currentActive = _callState.value as? CallState.Active ?: return@launch
             if (currentActive.callId != active.callId) {
                 IntercomForegroundService.setScreenSharingForeground(context, false)
@@ -956,6 +1021,13 @@ class CallCoordinator(
                 }
             }
             if (started) {
+                if (currentActive.isGroup) {
+                    groupWebRtcManager.setSpeakerphoneOn(currentActive.isSpeakerOn)
+                    groupWebRtcManager.setMicMuted(currentActive.isMicMuted)
+                } else {
+                    webRtcManager.setSpeakerphoneOn(currentActive.isSpeakerOn)
+                    webRtcManager.setMicMuted(currentActive.isMicMuted)
+                }
                 val updated = (_callState.value as? CallState.Active)?.copy(isScreenSharing = true) ?: return@launch
                 _callState.value = updated
                 broadcastLocalCallParticipantState(updated)
@@ -1053,7 +1125,7 @@ class CallCoordinator(
     }
 
     fun sendStationCommand(commandType: String, commandValue: String) {
-        if (activePeerIp.isBlank()) return
+        if (!NetworkUtils.isValidIpv4(activePeerIp)) return
         scope.launch {
             val id = identity.value
             repository.signalingEngine.sendMessage(
@@ -1141,11 +1213,18 @@ class CallCoordinator(
         scope.launch {
             repository.preferences.updateRole(DeviceRole.BABY_STATION)
             val id = repository.preferences.identityFlow.first()
+            val sigPort = repository.signalingEngine.activePort.value
             repository.nsdDiscovery.updateRegistration(
                 id.uuid,
                 id.nickname,
                 DeviceRole.BABY_STATION,
-                repository.signalingEngine.activePort.value
+                sigPort
+            )
+            repository.udpDiscovery.updateIdentity(
+                id.uuid,
+                id.nickname,
+                DeviceRole.BABY_STATION,
+                sigPort
             )
         }
         startBabyStationAudioCryMonitor()
@@ -1163,11 +1242,18 @@ class CallCoordinator(
             val targetRole = if (identity.value.tvModeEnabled) DeviceRole.TV_RECEIVER else DeviceRole.INTERCOM
             repository.preferences.updateRole(targetRole)
             val id = repository.preferences.identityFlow.first()
+            val sigPort = repository.signalingEngine.activePort.value
             repository.nsdDiscovery.updateRegistration(
                 id.uuid,
                 id.nickname,
                 targetRole,
-                repository.signalingEngine.activePort.value
+                sigPort
+            )
+            repository.udpDiscovery.updateIdentity(
+                id.uuid,
+                id.nickname,
+                targetRole,
+                sigPort
             )
         }
         IntercomForegroundService.startOrUpdate(context, isStationArmed = false)
@@ -1436,6 +1522,33 @@ class CallCoordinator(
                 val peerIp = msg.senderIp.takeIf { it.isNotBlank() && it != "0.0.0.0" } ?: packet.remoteHost
                 val peerPort = msg.senderPort.takeIf { it > 0 } ?: SignalingEngine.SIGNALING_PORT
 
+                val senderRole = runCatching { DeviceRole.valueOf(msg.senderRole) }
+                    .getOrDefault(DeviceRole.INTERCOM)
+                if (msg.senderId != identity.value.uuid) {
+                    repository.recordLivePeerSeen(
+                        deviceId = msg.senderId,
+                        nickname = msg.senderName,
+                        ipAddress = peerIp,
+                        port = peerPort,
+                        role = senderRole
+                    )
+                }
+                msg.gossipPeers?.take(12)?.forEach { entry ->
+                    val parts = entry.split("|")
+                    if (parts.size >= 4) {
+                        val gId = parts[0]
+                        val gName = parts[1]
+                        val gIp = parts[2]
+                        val gPort = parts[3].toIntOrNull() ?: SignalingEngine.SIGNALING_PORT
+                        val gRole = parts.getOrNull(4)?.let {
+                            runCatching { DeviceRole.valueOf(it) }.getOrNull()
+                        } ?: DeviceRole.INTERCOM
+                        if (gId != identity.value.uuid) {
+                            repository.recordLivePeerSeen(gId, gName, gIp, gPort, gRole)
+                        }
+                    }
+                }
+
                 when (msg.type) {
                     SignalingType.CALL_REQUEST -> handleIncomingCallRequest(msg, peerIp, peerPort)
                     SignalingType.BABY_STREAM_REQUEST -> handleIncomingBabyStreamRequest(msg, peerIp, peerPort)
@@ -1536,11 +1649,13 @@ class CallCoordinator(
                         }
                     }
 
-                    // Direct & Group LAN Chat
+                    // Direct & Group LAN Chat + Receipts
                     SignalingType.CHAT_MESSAGE,
                     SignalingType.CHAT_GROUP_SYNC,
                     SignalingType.CHAT_REACTION,
-                    SignalingType.CHAT_MEDIA_REMOVED -> {
+                    SignalingType.CHAT_MEDIA_REMOVED,
+                    SignalingType.CHAT_DELIVERED,
+                    SignalingType.CHAT_READ -> {
                         chatRepository.handleIncomingSignaling(msg, peerIp, peerPort)
                     }
                 }
@@ -2168,9 +2283,11 @@ class CallCoordinator(
     private suspend fun sendToActiveCallPeers(active: CallState.Active, msg: SignalingMessage) {
         if (active.isGroup) {
             active.participants.forEach { p ->
-                repository.signalingEngine.sendMessage(p.ipAddress, p.port, msg)
+                if (NetworkUtils.isValidIpv4(p.ipAddress)) {
+                    repository.signalingEngine.sendMessage(p.ipAddress, p.port, msg)
+                }
             }
-        } else if (activePeerIp.isNotBlank()) {
+        } else if (!isWebGuestSession && !isWebBabySession && NetworkUtils.isValidIpv4(activePeerIp)) {
             repository.signalingEngine.sendMessage(activePeerIp, activePeerPort, msg)
         }
     }
@@ -2255,6 +2372,67 @@ class CallCoordinator(
     private fun stopRingtone() {
         runCatching { activeRingtone?.stop() }
         activeRingtone = null
+    }
+
+    private fun observeCallStateForForegroundService() {
+        var wasInCall = false
+        var prevVideo = false
+        var prevSharing = false
+        var prevMuted = false
+        var prevName = ""
+        scope.launch {
+            _callState.collect { st ->
+                val inCall = st is CallState.OutgoingRinging ||
+                    st is CallState.Connecting ||
+                    st is CallState.Active
+                val isVideo = when (st) {
+                    is CallState.OutgoingRinging -> st.isVideo
+                    is CallState.Connecting -> st.isVideo
+                    is CallState.Active -> st.isVideo || st.isScreenSharing || st.isRemoteScreenSharing
+                    else -> false
+                }
+                val isSharing = (st as? CallState.Active)?.isScreenSharing == true
+                val isMuted = (st as? CallState.Active)?.isMicMuted == true
+                val peerName = when (st) {
+                    is CallState.OutgoingRinging -> st.groupName ?: st.peer.nickname
+                    is CallState.Connecting -> st.groupName ?: st.peer.nickname
+                    is CallState.Active -> st.groupName ?: st.peer.nickname
+                    else -> ""
+                }
+                if (inCall != wasInCall || (inCall && (isVideo != prevVideo || isSharing != prevSharing || isMuted != prevMuted || peerName != prevName))) {
+                    wasInCall = inCall
+                    prevVideo = isVideo
+                    prevSharing = isSharing
+                    prevMuted = isMuted
+                    prevName = peerName
+                    IntercomForegroundService.updateCallState(
+                        context = context,
+                        inCall = inCall,
+                        isVideoCall = isVideo,
+                        peerName = peerName,
+                        isScreenSharing = isSharing,
+                        isMicMuted = isMuted
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeOnlinePeersForChatSync() {
+        var previouslyOnlineIds = emptySet<String>()
+        scope.launch {
+            repository.peers.collect { peerList ->
+                val onlinePeers = peerList.filter { it.isOnline }
+                val onlineIds = onlinePeers.map { it.deviceId }.toSet()
+                val newlyOnline = onlinePeers.filter { !previouslyOnlineIds.contains(it.deviceId) }
+                previouslyOnlineIds = onlineIds
+                newlyOnline.forEach { peer ->
+                    launch(Dispatchers.IO) {
+                        chatRepository.syncPendingReceiptsAndMessagesForPeer(peer)
+                    }
+                }
+            }
+        }
     }
 
     @Suppress("DEPRECATION")

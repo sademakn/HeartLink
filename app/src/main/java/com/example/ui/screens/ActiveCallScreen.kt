@@ -4,10 +4,18 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,19 +29,25 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -50,15 +64,19 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PresentToAll
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.StopScreenShare
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,11 +105,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.model.BandwidthMode
 import com.example.core.model.CallReactionUi
@@ -102,7 +122,11 @@ import com.example.core.model.LullabyMode
 import com.example.core.model.PeerDevice
 import com.example.core.model.VideoFilterMode
 import com.example.network.discovery.NetworkUtils
+import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.MonogramGlassAvatar
+import com.example.ui.components.PulseStatusDot
 import com.example.ui.components.WebRtcVideoView
+import com.example.ui.components.liquidSpecularBorder
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.StatusCryAlert
 import com.example.ui.theme.StatusOnline
@@ -146,7 +170,12 @@ fun ActiveCallScreen(
     onCaptureSnapshot: ((Boolean, String?) -> Unit) -> Unit,
     onSendStationCommand: (String, String) -> Unit,
     onStartTvCast: () -> Unit,
-    onStopTvCast: () -> Unit
+    onStopTvCast: () -> Unit,
+    onMinimizeToPip: () -> Unit = {},
+    onSwitchToHalfPage: () -> Unit = {},
+    onHideCallWindow: () -> Unit = {},
+    onEnterSystemPip: () -> Unit = {},
+    onSuppressAutoPip: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
@@ -221,6 +250,12 @@ fun ActiveCallScreen(
                 var remoteLullabyOn by remember(callState.callId) { mutableStateOf(false) }
                 var snapshotFeedback by remember(callState.callId) { mutableStateOf<String?>(null) }
 
+                BackHandler(
+                    enabled = !showTvDialog && !showInCallChatSheet && !showAddPersonDialog
+                ) {
+                    onMinimizeToPip()
+                }
+
                 LaunchedEffect(callState.callId, callState.isVideo) {
                     if (callState.isVideo && !callState.isGroup) {
                         delay(2600L)
@@ -243,7 +278,10 @@ fun ActiveCallScreen(
                 val showChrome = controlsVisible || !hasAnyVideoSurface
                 val pipTopPadding by animateDpAsState(
                     targetValue = if (showChrome) 72.dp else 16.dp,
-                    animationSpec = tween(durationMillis = 240),
+                    animationSpec = spring(
+                        dampingRatio = 0.84f,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
                     label = "pip_top_padding"
                 )
 
@@ -328,15 +366,16 @@ fun ActiveCallScreen(
                     exit = fadeOut(tween(300)),
                     modifier = Modifier.align(Alignment.Center)
                 ) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.56f),
-                        shape = CircleShape
+                    LiquidGlassSurface(
+                        darkOverlayMode = true,
+                        shape = CircleShape,
+                        elevation = 4.dp
                     ) {
                         Text(
                             text = strings.tapForFullscreen,
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            color = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
                         )
                     }
                 }
@@ -434,11 +473,13 @@ fun ActiveCallScreen(
                     }
                 }
 
-                // Top Status & Bandwidth HUD (slides up & fades out on tap)
+                // Top Status & Bandwidth HUD (spring slide up & fade out on tap)
                 AnimatedVisibility(
                     visible = showChrome,
-                    enter = slideInVertically(animationSpec = tween(240)) { -it } + fadeIn(tween(200)),
-                    exit = slideOutVertically(animationSpec = tween(240)) { -it } + fadeOut(tween(200)),
+                    enter = slideInVertically(
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
+                    ) { -it } + fadeIn(tween(200)),
+                    exit = slideOutVertically(animationSpec = tween(220)) { -it } + fadeOut(tween(180)),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
@@ -447,11 +488,15 @@ fun ActiveCallScreen(
                         callState = callState,
                         parentTalkingToStation = parentTalkingToStation,
                         onSelectBandwidth = onSelectBandwidth,
+                        onMinimizeToPip = onMinimizeToPip,
+                        onSwitchToHalfPage = onSwitchToHalfPage,
+                        onHideCallWindow = onHideCallWindow,
+                        onEnterSystemPip = onEnterSystemPip,
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                                    listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent)
                                 )
                             )
                             .statusBarsPadding()
@@ -459,11 +504,13 @@ fun ActiveCallScreen(
                     )
                 }
 
-                // Bottom Controls (slides down & fades out on tap)
+                // Bottom Controls (spring slide down & fade out on tap)
                 AnimatedVisibility(
                     visible = showChrome,
-                    enter = slideInVertically(animationSpec = tween(240)) { it } + fadeIn(tween(200)),
-                    exit = slideOutVertically(animationSpec = tween(240)) { it } + fadeOut(tween(200)),
+                    enter = slideInVertically(
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
+                    ) { it } + fadeIn(tween(200)),
+                    exit = slideOutVertically(animationSpec = tween(220)) { it } + fadeOut(tween(180)),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
@@ -473,13 +520,13 @@ fun ActiveCallScreen(
                             .fillMaxWidth()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))
                                 )
                             )
                             .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         if (!callState.isBabyFeed) {
                             Column(
@@ -487,25 +534,47 @@ fun ActiveCallScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 AnimatedVisibility(visible = showReactionPicker) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    val reactionPalette = remember {
+                                        listOf(
+                                            "❤️", "👍", "😂", "🥳", "🔥", "👏", "🙌", "😮",
+                                            "😍", "🥹", "😭", "🙏", "💯", "🎉", "✨", "🚀",
+                                            "💪", "🤝", "👋", "🎶", "👶", "🍼", "😴", "🫶"
+                                        )
+                                    }
+                                    LiquidGlassSurface(
+                                        darkOverlayMode = true,
+                                        shape = RoundedCornerShape(26.dp),
+                                        elevation = 6.dp,
+                                        modifier = Modifier.widthIn(max = 520.dp)
                                     ) {
-                                        listOf("❤️", "👍", "😂", "👏", "🔥").forEach { emoji ->
-                                            Surface(
-                                                onClick = {
-                                                    onSendReaction(emoji)
-                                                    showReactionPicker = false
-                                                },
-                                                color = Color.Black.copy(alpha = 0.78f),
-                                                shape = CircleShape,
-                                                modifier = Modifier.testTag("reaction_btn_$emoji")
-                                            ) {
-                                                Text(
-                                                    text = emoji,
-                                                    style = MaterialTheme.typography.titleLarge,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                )
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            items(reactionPalette, key = { it }) { emoji ->
+                                                Surface(
+                                                    onClick = {
+                                                        onSendReaction(emoji)
+                                                        showReactionPicker = false
+                                                    },
+                                                    color = Color.White.copy(alpha = 0.11f),
+                                                    shape = CircleShape,
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .widthIn(min = 48.dp)
+                                                        .testTag("reaction_btn_$emoji")
+                                                ) {
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = emoji,
+                                                            style = MaterialTheme.typography.titleLarge
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -551,8 +620,13 @@ fun ActiveCallScreen(
                                             if (callState.isScreenSharing) {
                                                 onStopScreenShare()
                                             } else {
-                                                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                                screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+                                                runCatching {
+                                                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                                                    if (mpm != null) {
+                                                        onSuppressAutoPip()
+                                                        screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+                                                    }
+                                                }
                                             }
                                         },
                                         leadingIcon = {
@@ -782,71 +856,90 @@ fun ActiveCallScreen(
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
+                        LiquidGlassSurface(
+                            darkOverlayMode = true,
+                            shape = RoundedCornerShape(30.dp),
+                            elevation = 8.dp,
+                            modifier = Modifier.widthIn(max = 560.dp)
                         ) {
-                            if (!callState.isBabyFeed) {
-                                CallCircleToggle(
-                                    checked = !callState.isMicMuted,
-                                    onCheckedChange = { onToggleMic() },
-                                    icon = if (callState.isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                    label = if (callState.isMicMuted) strings.muteLabel else strings.micLabel,
-                                    testTag = "call_mute_button"
-                                )
-                            }
-
-                            if (callState.isVideo && !callState.isBabyFeed) {
-                                CallCircleToggle(
-                                    checked = callState.isCameraEnabled,
-                                    onCheckedChange = { onToggleCamera() },
-                                    icon = if (callState.isCameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                    label = strings.cameraLabel,
-                                    testTag = "call_camera_button"
-                                )
-                                CallCircleAction(
-                                    onClick = onSwitchCamera,
-                                    icon = Icons.Default.Cameraswitch,
-                                    label = strings.flipLabel,
-                                    testTag = "call_flip_button"
-                                )
-                            }
-
-                            CallCircleToggle(
-                                checked = callState.isSpeakerOn,
-                                onCheckedChange = { onToggleSpeaker() },
-                                icon = if (callState.isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.PhoneInTalk,
-                                label = if (callState.isSpeakerOn) strings.speakerLabel else strings.earpieceLabel,
-                                testTag = "call_speaker_button"
-                            )
-
-                            CallCircleToggle(
-                                checked = isTvCasting,
-                                onCheckedChange = {
-                                    if (!isTvCasting) onStartTvCast()
-                                    showTvDialog = true
-                                },
-                                icon = if (isTvCasting) Icons.Default.CastConnected else Icons.Default.Cast,
-                                label = strings.tvViewLabel,
-                                testTag = "send_to_tv_button"
-                            )
-
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                FilledTonalIconButton(
-                                    onClick = onEndCall,
-                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.error,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .testTag("call_end_button")
-                                ) {
-                                    Icon(Icons.Default.CallEnd, contentDescription = strings.endLabel)
+                            Row(
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!callState.isBabyFeed) {
+                                    CallCircleToggle(
+                                        checked = !callState.isMicMuted,
+                                        onCheckedChange = { onToggleMic() },
+                                        icon = if (callState.isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                                        label = if (callState.isMicMuted) strings.muteLabel else strings.micLabel,
+                                        testTag = "call_mute_button"
+                                    )
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                Text(strings.endLabel, style = MaterialTheme.typography.labelMedium, color = Color.White)
+
+                                if (callState.isVideo && !callState.isBabyFeed) {
+                                    CallCircleToggle(
+                                        checked = callState.isCameraEnabled,
+                                        onCheckedChange = { onToggleCamera() },
+                                        icon = if (callState.isCameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                        label = strings.cameraLabel,
+                                        testTag = "call_camera_button"
+                                    )
+                                    CallCircleAction(
+                                        onClick = onSwitchCamera,
+                                        icon = Icons.Default.Cameraswitch,
+                                        label = strings.flipLabel,
+                                        testTag = "call_flip_button"
+                                    )
+                                }
+
+                                CallCircleToggle(
+                                    checked = callState.isSpeakerOn,
+                                    onCheckedChange = { onToggleSpeaker() },
+                                    icon = if (callState.isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.PhoneInTalk,
+                                    label = if (callState.isSpeakerOn) strings.speakerLabel else strings.earpieceLabel,
+                                    testTag = "call_speaker_button"
+                                )
+
+                                CallCircleToggle(
+                                    checked = isTvCasting,
+                                    onCheckedChange = {
+                                        if (!isTvCasting) onStartTvCast()
+                                        showTvDialog = true
+                                    },
+                                    icon = if (isTvCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                    label = strings.tvViewLabel,
+                                    testTag = "send_to_tv_button"
+                                )
+
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.widthIn(min = 56.dp)
+                                ) {
+                                    FilledTonalIconButton(
+                                        onClick = onEndCall,
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.error,
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .testTag("call_end_button")
+                                    ) {
+                                        Icon(Icons.Default.CallEnd, contentDescription = strings.endLabel)
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = strings.endLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -900,10 +993,15 @@ private fun CallTopHud(
     callState: CallState.Active,
     parentTalkingToStation: Boolean,
     onSelectBandwidth: (BandwidthMode) -> Unit,
+    onMinimizeToPip: () -> Unit,
+    onSwitchToHalfPage: () -> Unit,
+    onHideCallWindow: () -> Unit,
+    onEnterSystemPip: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     var bwMenuOpen by remember { mutableStateOf(false) }
+    var pipMenuOpen by remember { mutableStateOf(false) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(callState.startedAt) {
@@ -919,27 +1017,34 @@ private fun CallTopHud(
 
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            color = Color.Black.copy(alpha = 0.62f),
-            shape = RoundedCornerShape(14.dp)
+        LiquidGlassSurface(
+            darkOverlayMode = true,
+            shape = RoundedCornerShape(16.dp),
+            elevation = 4.dp,
+            modifier = Modifier.weight(1f, fill = false)
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)) {
                 Text(
                     text = callState.groupName ?: callState.peer.nickname,
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(StatusOnline)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PulseStatusDot(
+                        isOnline = true,
+                        activeColor = StatusOnline,
+                        inactiveColor = StatusOnline,
+                        size = 7.dp
                     )
-                    Spacer(Modifier.width(6.dp))
                     val subtitleSuffix = if (callState.isGroup) {
                         " • ${callState.participants.size + 1} ${strings.participantsLabel}"
                     } else {
@@ -948,28 +1053,96 @@ private fun CallTopHud(
                     Text(
                         text = "LAN P2P • $timerText$subtitleSuffix",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.85f)
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 AnimatedVisibility(visible = parentTalkingToStation) {
                     Text(
                         text = strings.speakingToBaby,
                         style = MaterialTheme.typography.labelSmall,
-                        color = StatusCryAlert
+                        color = StatusCryAlert,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
 
+        // Resizable Window / PiP Mode Menu Button
         Box {
-            Surface(
+            LiquidGlassSurface(
+                darkOverlayMode = true,
+                onClick = { pipMenuOpen = true },
+                shape = RoundedCornerShape(16.dp),
+                elevation = 4.dp,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 48.dp)
+                    .testTag("call_minimize_pip_button")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PictureInPictureAlt,
+                        contentDescription = strings.minimizePipLabel,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            DropdownMenu(expanded = pipMenuOpen, onDismissRequest = { pipMenuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(strings.miniPipModeLabel) },
+                    leadingIcon = { Icon(Icons.Default.PictureInPictureAlt, contentDescription = null) },
+                    onClick = {
+                        pipMenuOpen = false
+                        onMinimizeToPip()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(strings.halfPageModeLabel) },
+                    leadingIcon = { Icon(Icons.Default.VerticalSplit, contentDescription = null) },
+                    onClick = {
+                        pipMenuOpen = false
+                        onSwitchToHalfPage()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(strings.hideCallViewLabel) },
+                    leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null) },
+                    onClick = {
+                        pipMenuOpen = false
+                        onHideCallWindow()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(strings.systemPipBtnLabel) },
+                    leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                    onClick = {
+                        pipMenuOpen = false
+                        onEnterSystemPip()
+                    }
+                )
+            }
+        }
+
+        Box {
+            LiquidGlassSurface(
+                darkOverlayMode = true,
                 onClick = { bwMenuOpen = true },
-                color = Color.Black.copy(alpha = 0.62f),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.testTag("bandwidth_selector_button")
+                shape = RoundedCornerShape(16.dp),
+                elevation = 4.dp,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("bandwidth_selector_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -1032,13 +1205,14 @@ private fun ParentPushToTalkControls(
         }
 
         Row(
+            modifier = Modifier.widthIn(max = 340.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .height(58.dp)
-                    .width(210.dp)
+                    .weight(1f)
+                    .heightIn(min = 56.dp)
                     .clip(CircleShape)
                     .background(
                         if (isPttHolding || isTalkLocked) {
@@ -1059,7 +1233,10 @@ private fun ParentPushToTalkControls(
                     .testTag("hold_to_talk_button"),
                 contentAlignment = Alignment.Center
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(
                         imageVector = Icons.Default.Mic,
                         contentDescription = strings.holdToTalk,
@@ -1073,6 +1250,9 @@ private fun ParentPushToTalkControls(
                     Text(
                         text = if (isPttHolding) strings.talkingNow else strings.holdToTalk,
                         style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (isPttHolding || isTalkLocked) {
                             MaterialTheme.colorScheme.onPrimary
                         } else {
@@ -1101,44 +1281,73 @@ private fun ParentPushToTalkControls(
 @Composable
 private fun AudioOnlyCallBackdrop(peerName: String) {
     val strings = LocalAppStrings.current
+    val pulseTransition = rememberInfiniteTransition(label = "audio_call_pulse")
+    val ringScale by pulseTransition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.38f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "audio_ring_scale"
+    )
+    val ringAlpha by pulseTransition.animateFloat(
+        initialValue = 0.42f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "audio_ring_alpha"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.radialGradient(
                     listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
-                        Color(0xFF0B0D11)
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
+                        Color(0xFF0A0D12)
                     )
                 )
             ),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(96.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.PhoneInTalk,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(44.dp)
-                    )
-                }
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(110.dp)
+                        .graphicsLayer {
+                            scaleX = ringScale
+                            scaleY = ringScale
+                            alpha = ringAlpha
+                        }
+                        .clip(CircleShape)
+                        .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                )
+                MonogramGlassAvatar(
+                    name = peerName,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    secondaryColor = MaterialTheme.colorScheme.secondary,
+                    size = 98.dp,
+                    shape = CircleShape
+                )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
             Text(
                 text = peerName,
                 style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
                 color = Color.White
             )
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = strings.audioBtn,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.7f)
+                color = Color.White.copy(alpha = 0.72f)
             )
         }
     }
@@ -1153,9 +1362,37 @@ private fun RingingOverlay(
     onDecline: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val ringTransition = rememberInfiniteTransition(label = "ring_halo")
+    val haloScale by ringTransition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.48f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ring_halo_scale"
+    )
+    val haloAlpha by ringTransition.animateFloat(
+        initialValue = 0.48f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ring_halo_alpha"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                        Color(0xFF0A0D12)
+                    )
+                )
+            )
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(28.dp)
@@ -1164,17 +1401,30 @@ private fun RingingOverlay(
             modifier = Modifier.align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(104.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(116.dp)
+                        .graphicsLayer {
+                            scaleX = haloScale
+                            scaleY = haloScale
+                            alpha = haloAlpha
+                        }
+                        .clip(CircleShape)
+                        .border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                )
+                MonogramGlassAvatar(
+                    name = title,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    secondaryColor = MaterialTheme.colorScheme.secondary,
+                    size = 104.dp,
+                    shape = CircleShape
+                ) {
                     Icon(
                         Icons.Default.Videocam,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(48.dp)
+                        tint = Color.White,
+                        modifier = Modifier.size(46.dp)
                     )
                 }
             }
@@ -1206,12 +1456,17 @@ private fun RingingOverlay(
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 modifier = Modifier
                     .weight(1f)
-                    .height(56.dp)
+                    .heightIn(min = 56.dp)
                     .testTag("ringing_decline_button")
             ) {
                 Icon(Icons.Default.CallEnd, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (isIncoming) strings.declineBtn else strings.cancelBtn)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (isIncoming) strings.declineBtn else strings.cancelBtn,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             if (isIncoming) {
@@ -1220,12 +1475,18 @@ private fun RingingOverlay(
                     colors = ButtonDefaults.buttonColors(containerColor = StatusOnline),
                     modifier = Modifier
                         .weight(1f)
-                        .height(56.dp)
+                        .heightIn(min = 56.dp)
                         .testTag("ringing_accept_button")
                 ) {
                     Icon(Icons.Default.Call, contentDescription = null, tint = Color.Black)
-                    Spacer(Modifier.width(8.dp))
-                    Text(strings.answerBtn, color = Color.Black)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = strings.answerBtn,
+                        color = Color.Black,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -1240,7 +1501,10 @@ private fun CallCircleToggle(
     label: String,
     testTag: String
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.widthIn(min = 56.dp)
+    ) {
         FilledIconToggleButton(
             checked = checked,
             onCheckedChange = onCheckedChange,
@@ -1251,7 +1515,14 @@ private fun CallCircleToggle(
             Icon(icon, contentDescription = label)
         }
         Spacer(Modifier.height(4.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = Color.White)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1262,7 +1533,10 @@ private fun CallCircleAction(
     label: String,
     testTag: String
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.widthIn(min = 56.dp)
+    ) {
         FilledTonalIconButton(
             onClick = onClick,
             modifier = Modifier
@@ -1272,7 +1546,14 @@ private fun CallCircleAction(
             Icon(icon, contentDescription = label)
         }
         Spacer(Modifier.height(4.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = Color.White)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1293,7 +1574,9 @@ private fun TvCastModalDialog(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
             ) {
                 Text(
                     text = strings.tvCastBody,
@@ -1306,8 +1589,10 @@ private fun TvCastModalDialog(
                 ) {
                     Text(
                         text = url,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     )
                 }

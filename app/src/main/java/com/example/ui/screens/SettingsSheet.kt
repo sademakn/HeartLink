@@ -18,9 +18,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tv
@@ -35,10 +39,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,8 +53,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import kotlinx.coroutines.delay
 import com.example.core.model.AppLanguage
 import com.example.core.model.AppThemeMode
 import com.example.core.model.BandwidthMode
@@ -69,12 +80,23 @@ fun SettingsSheet(
     onSelectChatRetentionDays: (Int) -> Unit,
     onClearAllChatMedia: () -> Unit,
     onClearAllChats: () -> Unit,
+    onSetNetworkPasscode: (String) -> Unit,
+    onRotatePortalToken: () -> Unit,
     onToggleTvMode: (Boolean) -> Unit,
     onRequestExit: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var nicknameDraft by remember(identity.nickname) { mutableStateOf(identity.nickname) }
+    var passcodeDraft by remember(identity.networkPasscode) { mutableStateOf(identity.networkPasscode) }
+    var showTokenRotatedNotice by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showTokenRotatedNotice) {
+        if (showTokenRotatedNotice) {
+            delay(2600)
+            showTokenRotatedNotice = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -149,12 +171,15 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     AppLanguage.entries.forEach { lang ->
                         FilterChip(
                             selected = identity.language == lang,
                             onClick = { onSelectLanguage(lang) },
-                            label = { Text(lang.nativeLabel) },
+                            label = { Text(lang.nativeLabel, maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("language_chip_${lang.code}")
                         )
                     }
@@ -178,13 +203,16 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     AppThemeMode.entries.forEach { mode ->
                         val label = if (identity.language == AppLanguage.FA) mode.labelFa else mode.labelEn
                         FilterChip(
                             selected = identity.themeMode == mode,
                             onClick = { onSelectTheme(mode) },
-                            label = { Text(label) },
+                            label = { Text(label, maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}")
                         )
                     }
@@ -273,31 +301,147 @@ fun SettingsSheet(
                         )
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
                         onClick = onClearAllChatMedia,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("settings_clear_media_button")
+                        modifier = Modifier.testTag("settings_clear_media_button")
                     ) {
                         Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(strings.clearAllMediaBtn, maxLines = 1)
+                        Text(
+                            strings.clearAllMediaBtn,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     OutlinedButton(
                         onClick = onClearAllChats,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("settings_clear_history_button")
+                        modifier = Modifier.testTag("settings_clear_history_button")
                     ) {
                         Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(strings.clearChatHistoryBtn, maxLines = 1)
+                        Text(
+                            strings.clearChatHistoryBtn,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // LAN Security & Portal Access Token
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val hasPin = identity.networkPasscode.isNotEmpty()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (hasPin) Icons.Default.Lock else Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = strings.securityTitle,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Surface(
+                    color = if (hasPin) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Key,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (hasPin) strings.securityPinProtectedStatus else strings.securityOpenModeStatus,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Text(
+                    text = strings.securityPasscodeHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = passcodeDraft,
+                        onValueChange = { passcodeDraft = it },
+                        label = {
+                            Text(
+                                strings.securityPasscodeLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_passcode_input")
+                    )
+                    IconButton(
+                        onClick = { onSetNetworkPasscode(passcodeDraft.trim()) },
+                        modifier = Modifier.testTag("settings_save_passcode_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = strings.saveBtn,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        onRotatePortalToken()
+                        showTokenRotatedNotice = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_rotate_token_button")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        strings.rotateWebTokenBtn,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (showTokenRotatedNotice) {
+                    Text(
+                        text = strings.tokenRotatedToast,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
 

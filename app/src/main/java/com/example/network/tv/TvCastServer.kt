@@ -2,24 +2,37 @@ package com.example.network.tv
 
 import android.util.Log
 import com.example.network.discovery.LanPortAllocator
+import com.example.network.security.LanSecurityManager
+import com.example.network.share.ByteRangeResult
+import com.example.network.share.HttpRangeParser
+import com.example.network.share.LanFileShareManager
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.plugins.origin
+import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondBytesWriter
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
+import io.ktor.server.routing.head
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
+import io.ktor.utils.io.writeFully
+import io.ktor.websocket.CloseReason
 import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame
+import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import io.ktor.websocket.send
 import kotlinx.coroutines.CoroutineScope
@@ -72,12 +85,17 @@ data class BabyPortalBroadcast(
     val message: String? = null
 )
 
-class TvCastServer {
+class TvCastServer(
+    val securityManager: LanSecurityManager = LanSecurityManager(),
+    val fileShareManager: LanFileShareManager = LanFileShareManager()
+) {
     companion object {
         private const val TAG = "WebPortalServer"
         const val TV_PORT = 8080
         const val HTTPS_PORT = LanTlsProxy.DEFAULT_HTTPS_PORT
         private const val MAX_PORT_ATTEMPTS = 64
+        private const val UNAUTHORIZED_HTML =
+            "<!DOCTYPE html><html><body style='background:#111317;color:#F2EFE9;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center'><div><h2>Access Token Required</h2><p style='color:#9AA2B1;margin-top:8px'>Open the HearthLink link with its full security token from the host device.</p></div></body></html>"
     }
 
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
@@ -173,6 +191,7 @@ class TvCastServer {
                         install(WebSockets)
                         routing {
                             get("/") {
+                                if (!authorizeHttpCall(call)) return@get
                                 call.respondText(
                                     WebPortalHtml.buildCallPortalHtml(hostDisplayName, activeHttpsPort.value),
                                     ContentType.Text.Html,
@@ -180,6 +199,7 @@ class TvCastServer {
                                 )
                             }
                             get("/call") {
+                                if (!authorizeHttpCall(call)) return@get
                                 call.respondText(
                                     WebPortalHtml.buildCallPortalHtml(hostDisplayName, activeHttpsPort.value),
                                     ContentType.Text.Html,
@@ -187,6 +207,7 @@ class TvCastServer {
                                 )
                             }
                             get("/baby") {
+                                if (!authorizeHttpCall(call)) return@get
                                 call.respondText(
                                     WebPortalHtml.buildBabyPortalHtml(hostDisplayName, activeHttpsPort.value),
                                     ContentType.Text.Html,
@@ -194,13 +215,43 @@ class TvCastServer {
                                 )
                             }
                             get("/tv") {
+                                if (!authorizeHttpCall(call)) return@get
                                 call.respondText(
                                     WebPortalHtml.buildTvReceiverHtml(hostDisplayName),
                                     ContentType.Text.Html,
                                     HttpStatusCode.OK
                                 )
                             }
+                            get("/files") {
+                                if (!authorizeHttpCall(call)) return@get
+                                val tok = call.request.queryParameters["token"]
+                                    ?: call.request.headers["X-HearthLink-Token"]
+                                    ?: securityManager.portalToken
+                                call.respondText(
+                                    HttpFileHubHtml.buildFileHubHtml(
+                                        hostName = hostDisplayName,
+                                        files = fileShareManager.hostedFiles.value,
+                                        token = tok,
+                                        httpsPort = activeHttpsPort.value
+                                    ),
+                                    ContentType.Text.Html,
+                                    HttpStatusCode.OK
+                                )
+                            }
+                            get("/share/{fileId}/{fileName...}") {
+                                handleFileShareRequest(call, headOnly = false)
+                            }
+                            head("/share/{fileId}/{fileName...}") {
+                                handleFileShareRequest(call, headOnly = true)
+                            }
+                            get("/share/{fileId}") {
+                                handleFileShareRequest(call, headOnly = false)
+                            }
+                            head("/share/{fileId}") {
+                                handleFileShareRequest(call, headOnly = true)
+                            }
                             get("/hearthlink.cer") {
+                                if (!authorizeHttpCall(call)) return@get
                                 val der = tlsProxy.latestCertDer
                                 if (der != null) {
                                     call.respondBytes(
@@ -213,6 +264,12 @@ class TvCastServer {
                                 }
                             }
                             webSocket("/tv-ws") {
+                                val tok = call.request.queryParameters["token"]
+                                    ?: call.request.headers["X-HearthLink-Token"]
+                                if (!securityManager.validatePortalToken(tok)) {
+                                    close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Unauthorized"))
+                                    return@webSocket
+                                }
                                 activeTvSession = this
                                 _tvConnected.value = true
                                 try {
@@ -234,6 +291,12 @@ class TvCastServer {
                                 }
                             }
                             webSocket("/web-ws") {
+                                val tok = call.request.queryParameters["token"]
+                                    ?: call.request.headers["X-HearthLink-Token"]
+                                if (!securityManager.validatePortalToken(tok)) {
+                                    close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Unauthorized"))
+                                    return@webSocket
+                                }
                                 activeWebSession = this
                                 _webConnected.value = true
                                 try {
@@ -256,6 +319,12 @@ class TvCastServer {
                                 }
                             }
                             webSocket("/baby-ws") {
+                                val tok = call.request.queryParameters["token"]
+                                    ?: call.request.headers["X-HearthLink-Token"]
+                                if (!securityManager.validatePortalToken(tok)) {
+                                    close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Unauthorized"))
+                                    return@webSocket
+                                }
                                 babySessions.add(this)
                                 try {
                                     incoming.consumeEach { _ -> }
@@ -356,5 +425,124 @@ class TvCastServer {
         _isRunning.value = false
         _tvConnected.value = false
         _webConnected.value = false
+    }
+
+    private suspend fun handleFileShareRequest(call: ApplicationCall, headOnly: Boolean) {
+        if (!authorizeHttpCall(call, noStore = false)) return
+        val fileId = call.parameters["fileId"]
+        val hosted = if (!fileId.isNullOrBlank()) fileShareManager.getFile(fileId) else null
+        if (hosted == null) {
+            call.respondText("File not found", ContentType.Text.Plain, HttpStatusCode.NotFound)
+            return
+        }
+
+        val totalSize = fileShareManager.resolveActualSize(hosted)
+        val parsedRange = HttpRangeParser.parseRangeHeader(
+            rangeHeader = call.request.headers[HttpHeaders.Range],
+            totalSize = totalSize
+        )
+
+        val contentType = runCatching { ContentType.parse(hosted.mimeType) }
+            .getOrDefault(ContentType.Application.OctetStream)
+        val forceDownload = call.request.queryParameters["download"] == "1"
+        val cleanName = hosted.displayName.replace("\"", "").replace("\r", "").replace("\n", "")
+        val dispositionType = if (forceDownload) "attachment" else "inline"
+
+        call.response.header(HttpHeaders.AcceptRanges, "bytes")
+        call.response.header(HttpHeaders.ContentDisposition, "$dispositionType; filename=\"$cleanName\"")
+
+        when (parsedRange) {
+            is ByteRangeResult.Unsatisfiable -> {
+                call.response.header(HttpHeaders.ContentRange, "bytes */$totalSize")
+                call.respondText(
+                    "Requested Range Not Satisfiable",
+                    ContentType.Text.Plain,
+                    HttpStatusCode.RequestedRangeNotSatisfiable
+                )
+            }
+
+            is ByteRangeResult.FullContent -> {
+                if (headOnly || parsedRange.length <= 0L) {
+                    call.respondBytes(ByteArray(0), contentType, HttpStatusCode.OK)
+                    return
+                }
+                val stream = fileShareManager.openStreamForRange(hosted, 0L)
+                if (stream == null) {
+                    call.respondText("File unavailable", ContentType.Text.Plain, HttpStatusCode.NotFound)
+                    return
+                }
+                fileShareManager.incrementDownloads(hosted.id)
+                stream.use { input ->
+                    call.respondBytesWriter(
+                        contentType = contentType,
+                        status = HttpStatusCode.OK,
+                        contentLength = if (totalSize > 0L) totalSize else null
+                    ) {
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            writeFully(buffer, 0, read)
+                        }
+                    }
+                }
+            }
+
+            is ByteRangeResult.PartialContent -> {
+                call.response.header(
+                    HttpHeaders.ContentRange,
+                    "bytes ${parsedRange.start}-${parsedRange.end}/${parsedRange.totalSize}"
+                )
+                if (headOnly || parsedRange.length <= 0L) {
+                    call.respondBytes(ByteArray(0), contentType, HttpStatusCode.PartialContent)
+                    return
+                }
+                val stream = fileShareManager.openStreamForRange(hosted, parsedRange.start)
+                if (stream == null) {
+                    call.respondText("File unavailable", ContentType.Text.Plain, HttpStatusCode.NotFound)
+                    return
+                }
+                if (parsedRange.start == 0L) {
+                    fileShareManager.incrementDownloads(hosted.id)
+                }
+                stream.use { input ->
+                    call.respondBytesWriter(
+                        contentType = contentType,
+                        status = HttpStatusCode.PartialContent,
+                        contentLength = parsedRange.length
+                    ) {
+                        val buffer = ByteArray(64 * 1024)
+                        var remaining = parsedRange.length
+                        while (remaining > 0L) {
+                            val maxRead = minOf(buffer.size.toLong(), remaining).toInt()
+                            val read = input.read(buffer, 0, maxRead)
+                            if (read <= 0) break
+                            writeFully(buffer, 0, read)
+                            remaining -= read
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun authorizeHttpCall(call: ApplicationCall, noStore: Boolean = true): Boolean {
+        call.response.header("X-Content-Type-Options", "nosniff")
+        call.response.header("X-Frame-Options", "SAMEORIGIN")
+        call.response.header("Referrer-Policy", "no-referrer")
+        if (noStore) {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+        }
+        val remoteHost = call.request.origin.remoteHost
+        if (!securityManager.allowRequestFrom(remoteHost, maxRequestsPer10Sec = 120)) {
+            call.respondText("Too many requests", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
+            return false
+        }
+        val token = call.request.queryParameters["token"] ?: call.request.headers["X-HearthLink-Token"]
+        if (!securityManager.validatePortalToken(token)) {
+            call.respondText(UNAUTHORIZED_HTML, ContentType.Text.Html, HttpStatusCode.Unauthorized)
+            return false
+        }
+        return true
     }
 }

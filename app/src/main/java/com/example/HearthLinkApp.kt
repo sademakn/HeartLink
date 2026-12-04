@@ -9,7 +9,11 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.IntercomRepository
 import com.example.network.discovery.NsdDiscoveryManager
+import com.example.network.discovery.UdpDiscoveryManager
+import com.example.network.security.LanSecurityManager
 import com.example.network.signaling.SignalingEngine
+import com.example.network.share.LanFileShareManager
+import com.example.network.transfer.LanTransferEngine
 import com.example.network.tv.TvCastServer
 import com.example.service.IntercomForegroundService
 import com.example.webrtc.GroupWebRtcManager
@@ -26,14 +30,18 @@ class HearthLinkApp : Application() {
 
         val db = AppDatabase.getInstance(this)
         val prefs = PreferencesRepository(this)
+        val securityManager = LanSecurityManager()
         val nsd = NsdDiscoveryManager(this)
-        val signaling = SignalingEngine()
+        val udpDiscovery = UdpDiscoveryManager()
+        val signaling = SignalingEngine(securityManager)
+        val transferEngine = LanTransferEngine(this, securityManager)
         val repository = IntercomRepository(
             contactDao = db.contactDao(),
             alertEventDao = db.alertEventDao(),
             preferences = prefs,
             nsdDiscovery = nsd,
-            signalingEngine = signaling
+            signalingEngine = signaling,
+            udpDiscovery = udpDiscovery
         )
         val storageManager = ChatStorageManager(
             context = this,
@@ -46,11 +54,13 @@ class HearthLinkApp : Application() {
             callLogDao = db.callLogDao(),
             storageManager = storageManager,
             preferences = prefs,
-            signalingEngine = signaling
+            signalingEngine = signaling,
+            lanTransferEngine = transferEngine
         )
         val webRtc = LanWebRtcManager(this)
         val groupWebRtc = GroupWebRtcManager(this, webRtc)
-        val tvCastServer = TvCastServer()
+        val fileShareManager = LanFileShareManager(this)
+        val tvCastServer = TvCastServer(securityManager, fileShareManager)
         val cryDetector = CryDetectorEngine(this)
 
         coordinator = CallCoordinator(
@@ -60,7 +70,9 @@ class HearthLinkApp : Application() {
             webRtcManager = webRtc,
             groupWebRtcManager = groupWebRtc,
             tvCastServer = tvCastServer,
-            cryDetector = cryDetector
+            cryDetector = cryDetector,
+            securityManager = securityManager,
+            lanTransferEngine = transferEngine
         )
     }
 }

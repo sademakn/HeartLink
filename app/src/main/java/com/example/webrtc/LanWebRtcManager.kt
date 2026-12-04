@@ -2,9 +2,13 @@ package com.example.webrtc
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
@@ -48,6 +52,16 @@ class LanWebRtcManager(
 ) {
     companion object {
         private const val TAG = "LanWebRtcManager"
+
+        internal fun alignScreenShareDimensions(rawW: Int, rawH: Int, maxSide: Float = 960f): Pair<Int, Int> {
+            val safeW = rawW.coerceAtLeast(320)
+            val safeH = rawH.coerceAtLeast(320)
+            val scale = minOf(1f, maxSide / maxOf(safeW, safeH).toFloat())
+            // Align to 16px macroblock boundaries to avoid MediaCodec hardware encoder crashes
+            val alignedW = (((safeW * scale).toInt() + 8) and 15.inv()).coerceAtLeast(320)
+            val alignedH = (((safeH * scale).toInt() + 8) and 15.inv()).coerceAtLeast(320)
+            return alignedW to alignedH
+        }
     }
 
     interface Callbacks {
@@ -74,7 +88,11 @@ class LanWebRtcManager(
     private var localVideoSource: VideoSource? = null
     private var cameraVideoTrack: VideoTrack? = null
     private var localAudioSource: AudioSource? = null
+    private var localAudioTrack: AudioTrack? = null
     private var localVideoSender: RtpSender? = null
+    private var isSpeakerRouting: Boolean = true
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { /* Keep WebRTC audio active even on transient focus ducks */ }
 
     private var screenCapturer: ScreenCapturerAndroid? = null
     private var screenTextureHelper: SurfaceTextureHelper? = null
@@ -107,6 +125,9 @@ class LanWebRtcManager(
     private var currentBandwidthMode = BandwidthMode.BALANCED_480P
     private val pendingRemoteIce = mutableListOf<IceCandidate>()
     private var hasRemoteDescription = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var isSessionDisposed = true
 
     fun initializeFactory() {
         if (factory != null) return
@@ -136,10 +157,13 @@ class LanWebRtcManager(
     }
 
     fun setAudioModeForCall(preferSpeaker: Boolean) {
+        isSpeakerRouting = preferSpeaker
+        requestCallAudioFocus()
         configureAudioRouting(preferSpeaker)
     }
 
     fun resetAudioMode() {
+        abandonCallAudioFocus()
         runCatching {
             audioManager.isSpeakerphoneOn = false
             audioManager.mode = AudioManager.MODE_NORMAL
@@ -156,9 +180,12 @@ class LanWebRtcManager(
         initializeFactory()
         this.callbacks = callbacks
         this.currentBandwidthMode = bandwidthMode
+        this.isSpeakerRouting = preferSpeaker
         this.hasRemoteDescription = false
+        this.isSessionDisposed = false
         this.pendingRemoteIce.clear()
 
+        requestCallAudioFocus()
         configureAudioRouting(preferSpeaker)
 
         val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
@@ -221,6 +248,7 @@ class LanWebRtcManager(
         val audioTrack: AudioTrack = pcFactory.createAudioTrack("hearthlink_audio", audioSource).apply {
             setEnabled(!startMicMuted)
         }
+        localAudioTrack = audioTrack
         peerConnection?.addTrack(audioTrack, streamIds)
 
         // Video Track (optional for audio-only calls)
@@ -359,50 +387,68 @@ class LanWebRtcManager(
     }
 
     fun setMicMuted(muted: Boolean) {
-        peerConnection?.senders?.forEach { sender ->
-            val track = sender.track()
-            if (track is AudioTrack) {
-                track.setEnabled(!muted)
+        if (isSessionDisposed) return
+        runCatching {
+            localAudioTrack?.setEnabled(!muted)
+            peerConnection?.senders?.forEach { sender ->
+                val track = sender.track()
+                if (track is AudioTrack) {
+                    track.setEnabled(!muted)
+                }
             }
         }
     }
 
     fun setCameraEnabled(enabled: Boolean) {
-        cameraVideoTrack?.setEnabled(enabled)
-        if (!_isScreenSharing.value) {
-            _localVideoTrack.value?.setEnabled(enabled)
+        if (isSessionDisposed) return
+        runCatching {
+            cameraVideoTrack?.setEnabled(enabled)
+            if (!_isScreenSharing.value) {
+                _localVideoTrack.value?.setEnabled(enabled)
+            }
         }
     }
+
+    private val screenShareLock = Any()
 
     fun startScreenShare(
         permissionData: Intent,
         onStoppedBySystem: () -> Unit
-    ): Boolean {
+    ): Boolean = synchronized(screenShareLock) {
         val pc = peerConnection ?: return false
         val pcFactory = factory ?: return false
         stopScreenShare(restoreCamera = false)
 
         val (capW, capH) = computeScreenShareDimensions()
-        val helper = SurfaceTextureHelper.create("HearthScreenCapture", eglBase.eglBaseContext)
-        val source = pcFactory.createVideoSource(true)
-        val capturer = ScreenCapturerAndroid(
-            permissionData,
-            object : MediaProjection.Callback() {
-                override fun onStop() {
-                    onStoppedBySystem()
-                }
-            }
-        )
+        val stopNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+        var helper: SurfaceTextureHelper? = null
+        var source: VideoSource? = null
+        var capturer: ScreenCapturerAndroid? = null
 
         return runCatching {
-            capturer.initialize(helper, context.applicationContext, source.capturerObserver)
-            capturer.startCapture(capW, capH, 15)
-            val track = pcFactory.createVideoTrack("hearthlink_screen", source).apply {
+            val texHelper = SurfaceTextureHelper.create("HearthScreenCapture", eglBase.eglBaseContext)
+            helper = texHelper
+            val vidSource = pcFactory.createVideoSource(true)
+            source = vidSource
+            val cap = ScreenCapturerAndroid(
+                permissionData,
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        if (stopNotified.compareAndSet(false, true)) {
+                            onStoppedBySystem()
+                        }
+                    }
+                }
+            )
+            capturer = cap
+            cap.initialize(texHelper, context.applicationContext, vidSource.capturerObserver)
+            cap.startCapture(capW, capH, 15)
+            val track = pcFactory.createVideoTrack("hearthlink_screen", vidSource).apply {
                 setEnabled(true)
             }
-            screenCapturer = capturer
-            screenTextureHelper = helper
-            screenVideoSource = source
+            screenCapturer = cap
+            screenTextureHelper = texHelper
+            screenVideoSource = vidSource
             screenVideoTrack = track
 
             val existingSender = localVideoSender
@@ -415,39 +461,61 @@ class LanWebRtcManager(
             }
             _localVideoTrack.value = track
             _isScreenSharing.value = true
+            // Preserve & re-assert voice call audio focus & routing after MediaProjection activation
+            requestCallAudioFocus()
+            configureAudioRouting(isSpeakerRouting)
             true
         }.getOrElse { err ->
-            Log.e(TAG, "Failed starting screen share: ${err.message}")
-            runCatching { capturer.stopCapture() }
-            runCatching { capturer.dispose() }
-            runCatching { helper.dispose() }
-            runCatching { source.dispose() }
+            Log.e(TAG, "Failed starting screen share: ${err.message}", err)
+            runCatching { capturer?.stopCapture() }
+            runCatching { capturer?.dispose() }
+            runCatching { helper?.dispose() }
+            runCatching { source?.dispose() }
             false
         }
     }
 
-    fun stopScreenShare(restoreCamera: Boolean = true) {
-        val hadScreen = _isScreenSharing.value || screenCapturer != null
+    fun stopScreenShare(restoreCamera: Boolean = true, immediateDispose: Boolean = false) = synchronized(screenShareLock) {
+        val hadScreen = _isScreenSharing.value || screenCapturer != null || screenVideoTrack != null
         _isScreenSharing.value = false
-        runCatching { screenCapturer?.stopCapture() }
-        runCatching { screenCapturer?.dispose() }
+
+        val oldCapturer = screenCapturer
+        val oldHelper = screenTextureHelper
+        val oldTrack = screenVideoTrack
+        val oldSource = screenVideoSource
         screenCapturer = null
-        runCatching { screenTextureHelper?.dispose() }
         screenTextureHelper = null
-        runCatching { screenVideoTrack?.dispose() }
         screenVideoTrack = null
-        runCatching { screenVideoSource?.dispose() }
         screenVideoSource = null
 
+        // CRITICAL: Detach RtpSender and UI sinks BEFORE disposing the VideoTrack / VideoSource
         if (hadScreen) {
             val camTrack = cameraVideoTrack
-            if (restoreCamera && camTrack != null) {
-                localVideoSender?.setTrack(camTrack, false)
+            if (restoreCamera && camTrack != null && !isSessionDisposed) {
                 _localVideoTrack.value = camTrack
+                runCatching { localVideoSender?.setTrack(camTrack, false) }
             } else {
-                localVideoSender?.setTrack(null, false)
                 _localVideoTrack.value = null
+                runCatching { localVideoSender?.setTrack(null, false) }
             }
+        }
+
+        runCatching { oldCapturer?.stopCapture() }
+        runCatching { oldCapturer?.dispose() }
+        if (immediateDispose) {
+            runCatching { oldHelper?.dispose() }
+            runCatching { oldTrack?.dispose() }
+            runCatching { oldSource?.dispose() }
+        } else if (oldHelper != null || oldTrack != null || oldSource != null) {
+            // Defer track/source/helper disposal past Compose frame & SurfaceTextureHelper tail
+            mainHandler.postDelayed({
+                runCatching { oldTrack?.dispose() }
+                runCatching { oldSource?.dispose() }
+                runCatching { oldHelper?.dispose() }
+            }, 350L)
+        }
+        if (hadScreen && !isSessionDisposed) {
+            configureAudioRouting(isSpeakerRouting)
         }
     }
 
@@ -457,37 +525,40 @@ class LanWebRtcManager(
         val rawH: Int
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = wm.maximumWindowMetrics.bounds
-            rawW = bounds.width().coerceAtLeast(360)
-            rawH = bounds.height().coerceAtLeast(640)
+            rawW = bounds.width().coerceAtLeast(320)
+            rawH = bounds.height().coerceAtLeast(480)
         } else {
             val dm = DisplayMetrics()
             @Suppress("DEPRECATION")
             wm.defaultDisplay?.getRealMetrics(dm)
-            rawW = dm.widthPixels.coerceAtLeast(360)
-            rawH = dm.heightPixels.coerceAtLeast(640)
+            rawW = dm.widthPixels.coerceAtLeast(320)
+            rawH = dm.heightPixels.coerceAtLeast(480)
         }
-        val maxSide = 1080f
-        val scale = minOf(1f, maxSide / maxOf(rawW, rawH).toFloat())
-        val evenW = ((rawW * scale).toInt() and 1.inv()).coerceAtLeast(360)
-        val evenH = ((rawH * scale).toInt() and 1.inv()).coerceAtLeast(360)
-        return evenW to evenH
+        return alignScreenShareDimensions(rawW, rawH)
     }
 
-    fun switchCamera(onSwitched: (Boolean) -> Unit = {}) {
-        val capturer = videoCapturer as? CameraVideoCapturer ?: return
-        capturer.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
-            override fun onCameraSwitchDone(isFront: Boolean) {
-                isFrontCamera = isFront
-                onSwitched(isFront)
-            }
+    internal fun alignScreenShareDimensions(rawW: Int, rawH: Int, maxSide: Float = 960f): Pair<Int, Int> =
+        LanWebRtcManager.alignScreenShareDimensions(rawW, rawH, maxSide)
 
-            override fun onCameraSwitchError(errorDescription: String?) {
-                Log.w(TAG, "Switch camera failed: $errorDescription")
-            }
-        })
+    fun switchCamera(onSwitched: (Boolean) -> Unit = {}) {
+        if (isSessionDisposed) return
+        val capturer = videoCapturer as? CameraVideoCapturer ?: return
+        runCatching {
+            capturer.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFront: Boolean) {
+                    isFrontCamera = isFront
+                    onSwitched(isFront)
+                }
+
+                override fun onCameraSwitchError(errorDescription: String?) {
+                    Log.w(TAG, "Switch camera failed: $errorDescription")
+                }
+            })
+        }
     }
 
     fun setSpeakerphoneOn(on: Boolean) {
+        isSpeakerRouting = on
         configureAudioRouting(on)
     }
 
@@ -503,6 +574,48 @@ class LanWebRtcManager(
 
     fun captureRemoteSnapshot(onResult: (Boolean, String?) -> Unit) {
         VideoSnapshotHelper.captureOneFrame(context, _remoteVideoTrack.value, onResult)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestCallAudioFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val existing = audioFocusRequest
+                if (existing != null) {
+                    audioManager.requestAudioFocus(existing)
+                } else {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(attrs)
+                        .setOnAudioFocusChangeListener(audioFocusListener)
+                        .setAcceptsDelayedFocusGain(false)
+                        .build()
+                    audioFocusRequest = req
+                    audioManager.requestAudioFocus(req)
+                }
+            } else {
+                audioManager.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun abandonCallAudioFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                audioManager.abandonAudioFocus(audioFocusListener)
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -571,24 +684,28 @@ class LanWebRtcManager(
         val source = tvVideoSource ?: return
         tvForwardSink?.let { runCatching { remoteTrack.removeSink(it) } }
         val sink = VideoSink { frame: VideoFrame ->
-            source.capturerObserver.onFrameCaptured(frame)
+            runCatching { source.capturerObserver.onFrameCaptured(frame) }
         }
         tvForwardSink = sink
-        remoteTrack.addSink(sink)
+        runCatching { remoteTrack.addSink(sink) }
     }
 
     fun handleTvAnswer(sdp: String) {
-        tvPeerConnection?.setRemoteDescription(
-            SimpleSdpObserver(),
-            SessionDescription(SessionDescription.Type.ANSWER, sdp)
-        )
+        runCatching {
+            tvPeerConnection?.setRemoteDescription(
+                SimpleSdpObserver(),
+                SessionDescription(SessionDescription.Type.ANSWER, sdp)
+            )
+        }
     }
 
     fun handleTvIceCandidate(pkt: TvSignalingPacket) {
         val cand = pkt.candidate ?: return
-        tvPeerConnection?.addIceCandidate(
-            IceCandidate(pkt.sdpMid ?: "0", pkt.sdpMLineIndex ?: 0, cand)
-        )
+        runCatching {
+            tvPeerConnection?.addIceCandidate(
+                IceCandidate(pkt.sdpMid ?: "0", pkt.sdpMLineIndex ?: 0, cand)
+            )
+        }
     }
 
     fun stopTvVideoRelay() {
@@ -605,7 +722,8 @@ class LanWebRtcManager(
     }
 
     fun stopSession() {
-        stopScreenShare(restoreCamera = false)
+        isSessionDisposed = true
+        stopScreenShare(restoreCamera = false, immediateDispose = true)
         stopTvVideoRelay()
         _localVideoTrack.value = null
         _remoteVideoTrack.value = null
@@ -617,6 +735,8 @@ class LanWebRtcManager(
         surfaceTextureHelper = null
         runCatching { localVideoSource?.dispose() }
         localVideoSource = null
+        runCatching { localAudioTrack?.dispose() }
+        localAudioTrack = null
         runCatching { localAudioSource?.dispose() }
         localAudioSource = null
         videoProcessor = null

@@ -9,7 +9,7 @@ object WebPortalHtml {
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>HearthLink Call • $safeHost</title>
 <style>
   :root {
@@ -22,7 +22,7 @@ object WebPortalHtml {
     --ink: #F2EFE9;
     --muted: #9AA2B1;
   }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   body {
     background: var(--bg);
     color: var(--ink);
@@ -73,18 +73,20 @@ object WebPortalHtml {
   button {
     border: none;
     border-radius: 14px;
-    padding: 13px 16px;
-    font-size: 14px;
+    padding: 12px 14px;
+    font-size: 13px;
     font-weight: 600;
     cursor: pointer;
     color: var(--ink);
     background: #252A34;
-    transition: opacity .15s, transform .1s;
+    transition: opacity .15s, transform .1s, background .15s;
+    white-space: nowrap;
   }
-  button:active { transform: scale(0.98); }
+  button:active { transform: scale(0.97); }
   .btn-primary { background: var(--accent); color: #1A0E06; grid-column: span 2; }
   .btn-sage { background: var(--sage); color: #05211D; }
   .btn-danger { background: var(--danger); color: #fff; }
+  .btn-muted { background: #363C4A; color: #D7DCE6; }
   .warn-box {
     display: none;
     font-size: 13px;
@@ -100,11 +102,15 @@ object WebPortalHtml {
     position: fixed;
     inset: 0;
     background: #07090C;
+    overflow: hidden;
+    user-select: none;
   }
   #remoteVideo {
     width: 100%;
     height: 100%;
     object-fit: cover;
+    display: block;
+    cursor: pointer;
   }
   #localVideo {
     position: fixed;
@@ -115,45 +121,81 @@ object WebPortalHtml {
     border-radius: 16px;
     object-fit: cover;
     background: #141820;
-    border: 1.5px solid rgba(255,255,255,0.35);
-    z-index: 10;
+    border: 1.5px solid rgba(255,255,255,0.38);
+    z-index: 12;
+    transition: top 0.25s ease;
   }
   .call-hud {
     position: fixed;
     top: 16px;
     left: 16px;
     background: rgba(17, 19, 23, 0.72);
+    backdrop-filter: blur(8px);
     border: 1px solid var(--border);
     padding: 10px 14px;
     border-radius: 14px;
     z-index: 10;
+    transition: opacity 0.25s ease, transform 0.25s ease;
   }
+  .tap-hint {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: rgba(11, 13, 17, 0.72);
+    color: rgba(242, 239, 233, 0.9);
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: 12px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+    z-index: 9;
+  }
+  .tap-hint.visible { opacity: 1; }
   .call-bar {
     position: fixed;
-    bottom: 22px;
+    bottom: 20px;
     left: 50%;
     transform: translateX(-50%);
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 10px;
-    background: rgba(17, 19, 23, 0.85);
+    gap: 8px;
+    background: rgba(17, 19, 23, 0.84);
+    backdrop-filter: blur(10px);
     border: 1px solid var(--border);
-    padding: 12px 16px;
+    padding: 10px 14px;
     border-radius: 22px;
-    z-index: 10;
+    z-index: 15;
     max-width: 94vw;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+  }
+  #callView.controls-hidden .call-hud {
+    opacity: 0;
+    transform: translateY(-20px);
+    pointer-events: none;
+  }
+  #callView.controls-hidden .call-bar {
+    opacity: 0;
+    transform: translate(-50%, 28px);
+    pointer-events: none;
+  }
+  @media (max-width: 520px) {
+    #localVideo { width: 88px; height: 124px; top: 12px; right: 12px; }
+    .call-bar { bottom: 14px; padding: 8px 10px; gap: 6px; }
+    .call-bar button { padding: 10px 11px; font-size: 12px; border-radius: 12px; }
   }
   .hidden { display: none !important; }
 </style>
 </head>
 <body>
   <div id="lobby" class="card">
-    <div class="badge">LAN P2P • No Internet Needed</div>
+    <div class="badge">Encrypted LAN P2P • Token Verified</div>
     <h1>Call with $safeHost</h1>
-    <p>Join directly from iPhone, iPad, Mac, or PC browser on the same home Wi-Fi.</p>
+    <p>Join directly from iPhone, iPad, Mac, or PC browser on the same local network.</p>
     <div id="httpWarn" class="warn-box">
-      <div>Your browser blocks camera/mic over plain <b>http://</b>. Switch to HearthLink's built-in local HTTPS link to unlock full video &amp; mic:</div>
+      <div>Your browser restricts camera/mic over plain <b>http://</b>. Switch to HearthLink's built-in local HTTPS link to unlock full video &amp; mic:</div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
         <button class="btn-primary" style="flex:1;padding:10px 12px;" onclick="switchToHttps()">Open Secure HTTPS (:$httpsPort)</button>
       </div>
@@ -175,27 +217,34 @@ object WebPortalHtml {
       <button class="btn-sage" onclick="joinCall('watch')">Watch Only (1-Way)</button>
       <button class="btn-danger" style="grid-column: span 2;" onclick="declineCall()">Decline / Dismiss</button>
     </div>
+    <div style="text-align:center;">
+      <a id="filesHubAnchor" href="/files" onclick="location.href='/files'+tokenQs;return false;" style="color:var(--sage);font-size:13px;font-weight:600;text-decoration:none;">Browse Shared Wi-Fi Files &rarr;</a>
+    </div>
     <p id="lobbyStatus" style="text-align:center;"></p>
   </div>
 
-  <div id="callView">
+  <div id="callView" onclick="onStageTap(event)">
     <video id="remoteVideo" autoplay playsinline></video>
     <video id="localVideo" autoplay playsinline muted class="hidden"></video>
+    <div id="tapHint" class="tap-hint">Tap video to hide or show controls</div>
     <div class="call-hud">
       <div style="font-weight:700;font-size:15px;">$safeHost</div>
       <div id="callStatus" style="font-size:12px;color:var(--muted);">Connecting...</div>
     </div>
-    <div class="call-bar">
-      <button id="btnMic" onclick="toggleMic()">Mic On</button>
-      <button id="btnCam" onclick="toggleCam()">Cam On</button>
-      <button id="btnSwitchCam" onclick="cycleCamera()">Switch Cam</button>
-      <button id="btnSpeaker" onclick="toggleRemoteMute()">Audio On</button>
+    <div class="call-bar" onclick="event.stopPropagation()">
+      <button id="btnMic" onclick="toggleMic(); resetAutoHide()">Mic On</button>
+      <button id="btnCam" onclick="toggleCam(); resetAutoHide()">Cam On</button>
+      <button id="btnSwitchCam" onclick="cycleCamera(); resetAutoHide()">Switch Cam</button>
+      <button id="btnSpeaker" onclick="toggleRemoteMute(); resetAutoHide()">Audio On</button>
+      <button id="btnFullscreen" onclick="toggleFullscreen(); resetAutoHide()">Fullscreen</button>
       <button class="btn-danger" onclick="hangupCall()">End</button>
     </div>
   </div>
 
 <script>
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const pageToken = new URLSearchParams(location.search).get('token') || '';
+  const tokenQs = pageToken ? ('?token=' + encodeURIComponent(pageToken)) : '';
   let ws = null;
   let pc = null;
   let localStream = null;
@@ -204,10 +253,74 @@ object WebPortalHtml {
   let micEnabled = true;
   let camEnabled = true;
   let currentMode = 'video';
+  let autoHideTimer = null;
+  let hintShownOnce = false;
 
   function switchToHttps() {
-    location.href = 'https://' + location.hostname + ':$httpsPort' + location.pathname;
+    location.href = 'https://' + location.hostname + ':$httpsPort' + location.pathname + location.search;
   }
+
+  function setControlsHidden(hidden) {
+    const view = document.getElementById('callView');
+    if (hidden) view.classList.add('controls-hidden');
+    else view.classList.remove('controls-hidden');
+  }
+
+  function clearAutoHide() {
+    if (autoHideTimer) { clearTimeout(autoHideTimer); autoHideTimer = null; }
+  }
+
+  function resetAutoHide() {
+    clearAutoHide();
+    setControlsHidden(false);
+    autoHideTimer = setTimeout(() => {
+      setControlsHidden(true);
+    }, 3800);
+  }
+
+  function onStageTap(evt) {
+    if (evt && evt.target && evt.target.closest && evt.target.closest('.call-bar')) return;
+    const view = document.getElementById('callView');
+    const isHidden = view.classList.contains('controls-hidden');
+    if (isHidden) {
+      resetAutoHide();
+    } else {
+      clearAutoHide();
+      setControlsHidden(true);
+    }
+  }
+
+  function showTapHintBriefly() {
+    if (hintShownOnce) return;
+    hintShownOnce = true;
+    const el = document.getElementById('tapHint');
+    el.classList.add('visible');
+    setTimeout(() => el.classList.remove('visible'), 2500);
+  }
+
+  async function toggleFullscreen() {
+    const view = document.getElementById('callView');
+    const doc = document;
+    try {
+      const isFs = !!(doc.fullscreenElement || doc.webkitFullscreenElement);
+      if (!isFs) {
+        if (view.requestFullscreen) await view.requestFullscreen();
+        else if (view.webkitRequestFullscreen) await view.webkitRequestFullscreen();
+      } else {
+        if (doc.exitFullscreen) await doc.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      }
+    } catch (e) {}
+  }
+
+  function updateFullscreenLabel() {
+    const btn = document.getElementById('btnFullscreen');
+    if (!btn) return;
+    const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    btn.textContent = isFs ? 'Exit Full' : 'Fullscreen';
+  }
+  document.addEventListener('fullscreenchange', updateFullscreenLabel);
+  document.addEventListener('webkitfullscreenchange', updateFullscreenLabel);
 
   async function initDevices() {
     const originTip = document.getElementById('originTip');
@@ -240,8 +353,13 @@ object WebPortalHtml {
   initDevices();
 
   function connectWs(onOpen) {
-    ws = new WebSocket(wsProto + '//' + location.host + '/web-ws');
+    ws = new WebSocket(wsProto + '//' + location.host + '/web-ws' + tokenQs);
     ws.onopen = onOpen;
+    ws.onclose = (evt) => {
+      if (evt && evt.code === 1008) {
+        document.getElementById('lobbyStatus').textContent = 'Access token expired or invalid. Open link again from host app.';
+      }
+    };
     ws.onmessage = async (evt) => {
       const msg = JSON.parse(evt.data);
       if (msg.type === 'WEB_ACCEPTED') {
@@ -255,6 +373,8 @@ object WebPortalHtml {
       } else if (msg.type === 'SDP_ANSWER' && msg.sdp && pc) {
         await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
         document.getElementById('callStatus').textContent = 'Connected on LAN';
+        showTapHintBriefly();
+        resetAutoHide();
       } else if (msg.type === 'SDP_OFFER' && msg.sdp) {
         if (!pc) createPeerConnection();
         await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
@@ -262,6 +382,8 @@ object WebPortalHtml {
         await pc.setLocalDescription(ans);
         ws.send(JSON.stringify({ type: 'SDP_ANSWER', sdp: ans.sdp }));
         document.getElementById('callStatus').textContent = 'Connected on LAN';
+        showTapHintBriefly();
+        resetAutoHide();
       } else if (msg.type === 'ICE_CANDIDATE' && msg.candidate && pc) {
         try {
           await pc.addIceCandidate({ candidate: msg.candidate, sdpMid: msg.sdpMid, sdpMLineIndex: msg.sdpMLineIndex || 0 });
@@ -327,6 +449,7 @@ object WebPortalHtml {
 
     document.getElementById('lobby').style.display = 'none';
     document.getElementById('callView').style.display = 'block';
+    setControlsHidden(false);
     document.getElementById('callStatus').textContent = 'Ringing $safeHost...';
     document.getElementById('btnMic').classList.toggle('hidden', mode === 'watch');
     document.getElementById('btnCam').classList.toggle('hidden', mode !== 'video');
@@ -373,14 +496,18 @@ object WebPortalHtml {
     if (!localStream) return;
     micEnabled = !micEnabled;
     localStream.getAudioTracks().forEach(t => t.enabled = micEnabled);
-    document.getElementById('btnMic').textContent = micEnabled ? 'Mic On' : 'Mic Muted';
+    const btn = document.getElementById('btnMic');
+    btn.textContent = micEnabled ? 'Mic On' : 'Mic Muted';
+    btn.classList.toggle('btn-muted', !micEnabled);
   }
 
   function toggleCam() {
     if (!localStream) return;
     camEnabled = !camEnabled;
     localStream.getVideoTracks().forEach(t => t.enabled = camEnabled);
-    document.getElementById('btnCam').textContent = camEnabled ? 'Cam On' : 'Cam Off';
+    const btn = document.getElementById('btnCam');
+    btn.textContent = camEnabled ? 'Cam On' : 'Cam Off';
+    btn.classList.toggle('btn-muted', !camEnabled);
   }
 
   async function cycleCamera() {
@@ -401,7 +528,9 @@ object WebPortalHtml {
   function toggleRemoteMute() {
     const remote = document.getElementById('remoteVideo');
     remote.muted = !remote.muted;
-    document.getElementById('btnSpeaker').textContent = remote.muted ? 'Audio Muted' : 'Audio On';
+    const btn = document.getElementById('btnSpeaker');
+    btn.textContent = remote.muted ? 'Audio Muted' : 'Audio On';
+    btn.classList.toggle('btn-muted', remote.muted);
   }
 
   function hangupCall() {
@@ -412,6 +541,11 @@ object WebPortalHtml {
   }
 
   function cleanupMedia() {
+    clearAutoHide();
+    setControlsHidden(false);
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
     if (pc) { pc.close(); pc = null; }
     if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
     document.getElementById('localVideo').classList.add('hidden');
@@ -429,7 +563,7 @@ object WebPortalHtml {
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>HearthLink Baby Monitor • $safeName</title>
 <style>
   :root {
@@ -442,7 +576,7 @@ object WebPortalHtml {
     --ink: #F2EFE9;
     --muted: #9AA2B1;
   }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   body {
     background: var(--bg);
     color: var(--ink);
@@ -493,14 +627,34 @@ object WebPortalHtml {
     padding: 10px 12px;
     line-height: 1.45;
   }
-  video {
+  .video-stage {
+    position: relative;
     width: 100%;
-    aspect-ratio: 4 / 3;
-    background: #080A0D;
     border-radius: 16px;
-    object-fit: cover;
+    overflow: hidden;
+    background: #080A0D;
     border: 1px solid var(--border);
   }
+  .video-stage video {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    display: block;
+    object-fit: cover;
+    cursor: pointer;
+  }
+  .stage-fs-btn {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    background: rgba(17, 19, 23, 0.78);
+    color: var(--ink);
+    border: 1px solid var(--border);
+    padding: 7px 12px;
+    font-size: 12px;
+    border-radius: 10px;
+    transition: opacity 0.25s ease;
+  }
+  .video-stage.controls-hidden .stage-fs-btn { opacity: 0; pointer-events: none; }
   .bar-bg { height: 8px; background: #101318; border-radius: 999px; overflow: hidden; }
   .bar-fill { height: 100%; width: 0%; background: var(--sage); transition: width .2s; }
   button {
@@ -524,7 +678,7 @@ object WebPortalHtml {
     <div class="row">
       <div>
         <div style="font-size:19px;font-weight:700;">$safeName</div>
-        <div style="font-size:12px;color:var(--muted);">LAN Web Baby Monitor • No App Required</div>
+        <div style="font-size:12px;color:var(--muted);">LAN Web Baby Monitor • Token Protected</div>
       </div>
       <div id="armedPill" class="pill">Connected</div>
     </div>
@@ -532,10 +686,13 @@ object WebPortalHtml {
     <div id="alertBox" class="alert-banner"></div>
     <div id="babyHttpWarn" class="warn-box">
       <div>For Push-to-Talk microphone in a browser, switch to the built-in local HTTPS link:</div>
-      <button class="btn-primary" style="width:100%;margin-top:8px;padding:10px 12px;" onclick="location.href='https://'+location.hostname+':$httpsPort/baby'">Open Secure HTTPS (:$httpsPort)</button>
+      <button class="btn-primary" style="width:100%;margin-top:8px;padding:10px 12px;" onclick="location.href='https://'+location.hostname+':$httpsPort/baby'+location.search">Open Secure HTTPS (:$httpsPort)</button>
     </div>
 
-    <video id="nurseryVideo" autoplay playsinline></video>
+    <div id="videoStage" class="video-stage" onclick="toggleStageOverlay(event)">
+      <video id="nurseryVideo" autoplay playsinline></video>
+      <button id="babyFsBtn" class="stage-fs-btn" onclick="event.stopPropagation(); toggleBabyFullscreen()">Fullscreen</button>
+    </div>
 
     <div class="row" style="font-size:13px;">
       <span>Motion</span>
@@ -563,11 +720,36 @@ object WebPortalHtml {
 
 <script>
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const babyWs = new WebSocket(wsProto + '//' + location.host + '/baby-ws');
+  const pageToken = new URLSearchParams(location.search).get('token') || '';
+  const tokenQs = pageToken ? ('?token=' + encodeURIComponent(pageToken)) : '';
+  const babyWs = new WebSocket(wsProto + '//' + location.host + '/baby-ws' + tokenQs);
   let webWs = null;
   let pc = null;
   let localMicStream = null;
   let audioTrack = null;
+
+  function toggleStageOverlay() {
+    document.getElementById('videoStage').classList.toggle('controls-hidden');
+  }
+
+  async function toggleBabyFullscreen() {
+    const stage = document.getElementById('videoStage');
+    try {
+      const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      if (!isFs) {
+        if (stage.requestFullscreen) await stage.requestFullscreen();
+        else if (stage.webkitRequestFullscreen) await stage.webkitRequestFullscreen();
+      } else {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+      }
+    } catch (e) {}
+  }
+
+  document.addEventListener('fullscreenchange', () => {
+    const btn = document.getElementById('babyFsBtn');
+    if (btn) btn.textContent = document.fullscreenElement ? 'Exit Full' : 'Fullscreen';
+  });
 
   babyWs.onmessage = (evt) => {
     const data = JSON.parse(evt.data);
@@ -609,7 +791,7 @@ object WebPortalHtml {
       try {
         localMicStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         audioTrack = localMicStream.getAudioTracks()[0];
-        if (audioTrack) audioTrack.enabled = false; // Muted by default!
+        if (audioTrack) audioTrack.enabled = false;
       } catch (e) {
         document.getElementById('babyHttpWarn').style.display = 'block';
         withMic = false;
@@ -623,7 +805,7 @@ object WebPortalHtml {
     document.getElementById('btnStop').style.display = 'inline-block';
     document.getElementById('btnHoldTalk').style.display = withMic ? 'block' : 'none';
 
-    webWs = new WebSocket(wsProto + '//' + location.host + '/web-ws');
+    webWs = new WebSocket(wsProto + '//' + location.host + '/web-ws' + tokenQs);
     webWs.onopen = () => {
       webWs.send(JSON.stringify({
         type: 'WEB_JOIN',
@@ -714,12 +896,13 @@ object WebPortalHtml {
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #0B0D11; color: #F2EFE9; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; height: 100vh; width: 100vw; overflow: hidden; display: flex; align-items: center; justify-content: center; }
   video { width: 100%; height: 100%; object-fit: contain; background: #000; }
-  .hud { position: fixed; top: 24px; left: 24px; background: rgba(17,19,23,0.78); border: 1px solid rgba(229,139,88,0.4); padding: 12px 20px; border-radius: 14px; display: flex; align-items: center; gap: 12px; }
+  .hud { position: fixed; top: 24px; left: 24px; background: rgba(17,19,23,0.78); border: 1px solid rgba(229,139,88,0.4); padding: 12px 20px; border-radius: 14px; display: flex; align-items: center; gap: 12px; transition: opacity 0.25s ease; }
+  .status-overlay { position: fixed; bottom: 28px; right: 28px; background: rgba(17,19,23,0.75); padding: 8px 14px; border-radius: 10px; font-size: 14px; color: #9AA2B1; transition: opacity 0.25s ease; }
+  body.controls-hidden .hud, body.controls-hidden .status-overlay { opacity: 0; pointer-events: none; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: #E58B58; }
-  .status-overlay { position: fixed; bottom: 28px; right: 28px; background: rgba(17,19,23,0.75); padding: 8px 14px; border-radius: 10px; font-size: 14px; color: #9AA2B1; }
 </style>
 </head>
-<body>
+<body onclick="document.body.classList.toggle('controls-hidden')">
   <video id="tvVideo" autoplay playsinline muted></video>
   <div class="hud"><div class="dot"></div><div><div style="font-weight:700;font-size:16px;">HearthLink TV &bull; $safeCaller</div><div style="font-size:12px;color:#9AA2B1;">Receive-only LAN relay (Audio stays on phone)</div></div></div>
   <div id="status" class="status-overlay">Connecting to phone...</div>
@@ -727,13 +910,16 @@ object WebPortalHtml {
     const videoEl = document.getElementById('tvVideo');
     const statusEl = document.getElementById('status');
     const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(wsProto + '//' + location.host + '/tv-ws');
+    const pageToken = new URLSearchParams(location.search).get('token') || '';
+    const tokenQs = pageToken ? ('?token=' + encodeURIComponent(pageToken)) : '';
+    const ws = new WebSocket(wsProto + '//' + location.host + '/tv-ws' + tokenQs);
     let pc = null;
     function createPc() {
       pc = new RTCPeerConnection({ iceServers: [] });
       pc.ontrack = (event) => {
         videoEl.srcObject = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([event.track]);
         statusEl.textContent = 'Live LAN Stream Active';
+        setTimeout(() => document.body.classList.add('controls-hidden'), 3500);
       };
       pc.onicecandidate = (event) => {
         if (event.candidate) ws.send(JSON.stringify({ type: 'ICE_CANDIDATE', candidate: event.candidate.candidate, sdpMid: event.candidate.sdpMid, sdpMLineIndex: event.candidate.sdpMLineIndex }));

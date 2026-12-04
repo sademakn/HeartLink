@@ -73,6 +73,21 @@ interface ChatDao {
     @Query("UPDATE chat_messages SET isRead = 1 WHERE threadId = :threadId AND isRead = 0")
     suspend fun markThreadRead(threadId: String)
 
+    @Query("SELECT * FROM chat_messages WHERE threadId = :threadId AND senderId != :myDeviceId AND isRead = 0")
+    suspend fun getUnreadIncomingMessages(threadId: String, myDeviceId: String): List<ChatMessageEntity>
+
+    @Query("UPDATE chat_messages SET status = 'DELIVERED' WHERE id IN (:ids) AND status IN ('SENDING', 'SENT')")
+    suspend fun markMessagesDelivered(ids: List<String>)
+
+    @Query("UPDATE chat_messages SET status = 'READ', isRead = 1 WHERE id IN (:ids) AND senderId = :myDeviceId")
+    suspend fun markMessagesReadByIds(ids: List<String>, myDeviceId: String)
+
+    @Query("UPDATE chat_messages SET status = 'READ', isRead = 1 WHERE threadId = :threadId AND senderId = :myDeviceId AND timestamp <= :upToTs AND status IN ('SENDING', 'SENT', 'DELIVERED')")
+    suspend fun markMessagesReadUpTo(threadId: String, myDeviceId: String, upToTs: Long)
+
+    @Query("SELECT * FROM chat_messages WHERE senderId = :myDeviceId AND status = 'SENT' ORDER BY timestamp ASC")
+    suspend fun getPendingOutgoingMessages(myDeviceId: String): List<ChatMessageEntity>
+
     @Query("UPDATE chat_messages SET reactionsCsv = :reactionsCsv WHERE id = :messageId")
     suspend fun updateReactions(messageId: String, reactionsCsv: String)
 

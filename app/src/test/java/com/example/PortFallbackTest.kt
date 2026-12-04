@@ -92,7 +92,16 @@ class PortFallbackTest {
                 assertNotEquals(occupiedHttpPort, tvServer.activeHttpPort.value)
                 assertFalse(tvServer.activeHttpPort.value <= 0)
 
-                val conn = URL("http://127.0.0.1:${tvServer.activeHttpPort.value}/call").openConnection() as HttpURLConnection
+                val unauthConn = URL("http://127.0.0.1:${tvServer.activeHttpPort.value}/call").openConnection() as HttpURLConnection
+                unauthConn.connectTimeout = 3000
+                unauthConn.readTimeout = 3000
+                assertEquals(401, unauthConn.responseCode)
+                unauthConn.disconnect()
+
+                val tokenizedUrl = tvServer.securityManager.appendTokenToUrl(
+                    "http://127.0.0.1:${tvServer.activeHttpPort.value}/call"
+                )
+                val conn = URL(tokenizedUrl).openConnection() as HttpURLConnection
                 conn.connectTimeout = 3000
                 conn.readTimeout = 3000
                 assertEquals(200, conn.responseCode)

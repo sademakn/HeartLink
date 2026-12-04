@@ -11,6 +11,7 @@ import com.example.data.local.ContactDao
 import com.example.data.local.PreferencesRepository
 import com.example.network.discovery.NetworkUtils
 import com.example.network.discovery.NsdDiscoveryManager
+import com.example.network.discovery.UdpDiscoveryManager
 import com.example.network.signaling.SignalingEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +34,8 @@ class IntercomRepository(
     private val alertEventDao: AlertEventDao,
     val preferences: PreferencesRepository,
     val nsdDiscovery: NsdDiscoveryManager,
-    val signalingEngine: SignalingEngine
+    val signalingEngine: SignalingEngine,
+    val udpDiscovery: UdpDiscoveryManager = UdpDiscoveryManager()
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -44,11 +46,16 @@ class IntercomRepository(
     val peers: StateFlow<List<PeerDevice>> = combine(
         contactDao.observeContacts(),
         nsdDiscovery.discoveredPeers,
+        udpDiscovery.discoveredPeers,
         manualPeers
-    ) { savedList, discoveredMap, manualMap ->
+    ) { savedList, nsdMap, udpMap, manualMap ->
+        val discoveredMap = LinkedHashMap<String, PeerDevice>(udpMap.size + nsdMap.size)
+        discoveredMap.putAll(udpMap)
+        discoveredMap.putAll(nsdMap) // NSD resolves preferred mDNS records when both exist
+
         val merged = linkedMapOf<String, PeerDevice>()
 
-        // 1. Saved contacts first, updated dynamically if NSD resolved their latest IP
+        // 1. Saved contacts first, updated dynamically if NSD/UDP resolved their latest IP
         for (saved in savedList) {
             val live = discoveredMap[saved.deviceId]
                 ?: discoveredMap.values.firstOrNull { it.ipAddress == saved.lastKnownIp }
@@ -67,14 +74,14 @@ class IntercomRepository(
             )
         }
 
-        // 2. Unsaved NSD discovered peers
+        // 2. Unsaved NSD/UDP discovered peers
         for ((id, live) in discoveredMap) {
             if (!merged.containsKey(id)) {
                 merged[id] = live
             }
         }
 
-        // 3. Manual IP peers
+        // 3. Manual IP / multi-router peers
         for ((id, manual) in manualMap) {
             if (!merged.containsKey(id)) {
                 merged[id] = manual
@@ -89,13 +96,15 @@ class IntercomRepository(
     }.stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
-        // Keep Room cached IPs dynamically updated whenever NSD resolves a saved contact's new DHCP IP
+        // Keep Room cached IPs dynamically updated whenever NSD or UDP resolves a saved contact's new DHCP IP
         scope.launch {
-            nsdDiscovery.discoveredPeers.collect { discoveredMap ->
+            combine(nsdDiscovery.discoveredPeers, udpDiscovery.discoveredPeers) { nsdMap, udpMap ->
+                udpMap + nsdMap
+            }.collect { discoveredMap ->
                 discoveredMap.values.forEach { live ->
                     val existing = contactDao.getContactById(live.deviceId)
                     if (existing != null &&
-                        (existing.lastKnownIp != live.ipAddress || existing.role != live.role.name)
+                        (existing.lastKnownIp != live.ipAddress || existing.role != live.role.name || existing.port != live.port)
                     ) {
                         contactDao.updateEndpoint(
                             deviceId = live.deviceId,
@@ -133,10 +142,20 @@ class IntercomRepository(
         contactDao.deleteContact(deviceId)
     }
 
+    fun recordLivePeerSeen(
+        deviceId: String,
+        nickname: String,
+        ipAddress: String,
+        port: Int,
+        role: DeviceRole
+    ) {
+        udpDiscovery.upsertLivePeer(deviceId, nickname, ipAddress, port, role)
+    }
+
     suspend fun addOrVerifyManualIp(ip: String, nickname: String, port: Int = SignalingEngine.SIGNALING_PORT): Boolean {
-        val parsed = NetworkUtils.parseIpv4AndPort(ip) ?: return false
-        val cleanIp = parsed.first
-        val explicitPort = parsed.second
+        val parsed = NetworkUtils.parseConnectInput(ip) ?: return false
+        val cleanIp = parsed.ip
+        val explicitPort = parsed.port
         val resolvedPort: Int
         val reachable: Boolean
         if (explicitPort != null) {
@@ -156,10 +175,13 @@ class IntercomRepository(
             resolvedPort = foundPort ?: port
         }
 
-        val id = "manual-$cleanIp"
+        val id = parsed.deviceId ?: "manual-$cleanIp"
+        val resolvedName = nickname.trim().ifEmpty {
+            parsed.nickname ?: "Device ($cleanIp)"
+        }
         val peer = PeerDevice(
             deviceId = id,
-            nickname = nickname.trim().ifEmpty { "Device ($cleanIp)" },
+            nickname = resolvedName,
             ipAddress = cleanIp,
             port = resolvedPort,
             role = DeviceRole.INTERCOM,
@@ -172,6 +194,7 @@ class IntercomRepository(
         if (reachable) {
             val identity = preferences.ensureDeviceIdentity()
             val localIp = NetworkUtils.getLocalLanIpAddress()
+            val gossip = buildGossipList(excludeId = id)
             signalingEngine.sendMessage(
                 targetIp = cleanIp,
                 targetPort = resolvedPort,
@@ -181,7 +204,8 @@ class IntercomRepository(
                     senderName = identity.nickname,
                     senderIp = localIp,
                     senderPort = signalingEngine.activePort.value,
-                    senderRole = identity.role.name
+                    senderRole = identity.role.name,
+                    gossipPeers = gossip
                 )
             )
         }
@@ -192,6 +216,7 @@ class IntercomRepository(
         val identity = preferences.identityFlow.first()
         val localIp = NetworkUtils.getLocalLanIpAddress()
         val currentPeers = peers.value
+        val gossip = buildGossipList(excludeId = identity.uuid)
         currentPeers.map { peer ->
             async(Dispatchers.IO) {
                 val ok = signalingEngine.pingPeer(peer.ipAddress, peer.port)
@@ -209,12 +234,21 @@ class IntercomRepository(
                             senderId = identity.uuid,
                             senderName = identity.nickname,
                             senderIp = localIp,
-                            senderRole = identity.role.name
+                            senderPort = signalingEngine.activePort.value,
+                            senderRole = identity.role.name,
+                            gossipPeers = gossip
                         )
                     )
                 }
             }
         }.awaitAll()
+    }
+
+    private fun buildGossipList(excludeId: String): List<String> {
+        return peers.value
+            .filter { it.isOnline && it.deviceId != excludeId && NetworkUtils.isValidIpv4(it.ipAddress) }
+            .take(12)
+            .map { "${it.deviceId}|${it.nickname.replace("|", " ")}|${it.ipAddress}|${it.port}|${it.role.name}" }
     }
 
     suspend fun logAlert(event: AlertEventEntity) {

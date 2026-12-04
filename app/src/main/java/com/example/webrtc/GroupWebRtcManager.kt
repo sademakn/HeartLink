@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
@@ -81,7 +83,10 @@ class GroupWebRtcManager(
 
     private var currentBandwidthMode = BandwidthMode.BALANCED_480P
     private var isFrontCamera = true
+    @Volatile
     private var isSessionActive = false
+    private var isSpeakerRouting = true
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val _localVideoTrack = MutableStateFlow<VideoTrack?>(null)
     val localVideoTrack: StateFlow<VideoTrack?> = _localVideoTrack.asStateFlow()
@@ -106,6 +111,7 @@ class GroupWebRtcManager(
         val pcFactory = baseManager.getOrInitFactory() ?: return
         this.callbacks = callbacks
         this.currentBandwidthMode = bandwidthMode
+        this.isSpeakerRouting = preferSpeaker
         this.isSessionActive = true
         baseManager.setAudioModeForCall(preferSpeaker)
 
@@ -294,28 +300,36 @@ class GroupWebRtcManager(
     }
 
     fun setMicMuted(muted: Boolean) {
-        localAudioTrack?.setEnabled(!muted)
+        if (!isSessionActive) return
+        runCatching { localAudioTrack?.setEnabled(!muted) }
     }
 
     fun setCameraEnabled(enabled: Boolean) {
-        cameraVideoTrack?.setEnabled(enabled)
-        if (!_isScreenSharing.value) {
-            _localVideoTrack.value?.setEnabled(enabled)
+        if (!isSessionActive) return
+        runCatching {
+            cameraVideoTrack?.setEnabled(enabled)
+            if (!_isScreenSharing.value) {
+                _localVideoTrack.value?.setEnabled(enabled)
+            }
         }
     }
 
     fun switchCamera(onSwitched: (Boolean) -> Unit = {}) {
+        if (!isSessionActive) return
         val capturer = cameraCapturer as? CameraVideoCapturer ?: return
-        capturer.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
-            override fun onCameraSwitchDone(isFront: Boolean) {
-                isFrontCamera = isFront
-                onSwitched(isFront)
-            }
-            override fun onCameraSwitchError(errorDescription: String?) {}
-        })
+        runCatching {
+            capturer.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFront: Boolean) {
+                    isFrontCamera = isFront
+                    onSwitched(isFront)
+                }
+                override fun onCameraSwitchError(errorDescription: String?) {}
+            })
+        }
     }
 
     fun setSpeakerphoneOn(on: Boolean) {
+        isSpeakerRouting = on
         baseManager.setAudioModeForCall(on)
     }
 
@@ -333,35 +347,46 @@ class GroupWebRtcManager(
         }
     }
 
+    private val screenShareLock = Any()
+
     fun startScreenShare(
         permissionData: Intent,
         onStoppedBySystem: () -> Unit
-    ): Boolean {
+    ): Boolean = synchronized(screenShareLock) {
         if (!isSessionActive) return false
         val pcFactory = baseManager.getOrInitFactory() ?: return false
         stopScreenShare(restoreCamera = false)
 
         val (capW, capH) = computeScreenShareDimensions()
-        val helper = SurfaceTextureHelper.create("HearthGroupScreen", baseManager.eglBase.eglBaseContext)
-        val source = pcFactory.createVideoSource(true)
-        val capturer = ScreenCapturerAndroid(
-            permissionData,
-            object : MediaProjection.Callback() {
-                override fun onStop() {
-                    onStoppedBySystem()
-                }
-            }
-        )
+        val stopNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+        var helper: SurfaceTextureHelper? = null
+        var source: VideoSource? = null
+        var capturer: ScreenCapturerAndroid? = null
 
         return runCatching {
-            capturer.initialize(helper, context.applicationContext, source.capturerObserver)
-            capturer.startCapture(capW, capH, 15)
-            val track = pcFactory.createVideoTrack("hearthlink_group_screen", source).apply {
+            val texHelper = SurfaceTextureHelper.create("HearthGroupScreen", baseManager.eglBase.eglBaseContext)
+            helper = texHelper
+            val vidSource = pcFactory.createVideoSource(true)
+            source = vidSource
+            val cap = ScreenCapturerAndroid(
+                permissionData,
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        if (stopNotified.compareAndSet(false, true)) {
+                            onStoppedBySystem()
+                        }
+                    }
+                }
+            )
+            capturer = cap
+            cap.initialize(texHelper, context.applicationContext, vidSource.capturerObserver)
+            cap.startCapture(capW, capH, 15)
+            val track = pcFactory.createVideoTrack("hearthlink_group_screen", vidSource).apply {
                 setEnabled(true)
             }
-            screenCapturer = capturer
-            screenTextureHelper = helper
-            screenVideoSource = source
+            screenCapturer = cap
+            screenTextureHelper = texHelper
+            screenVideoSource = vidSource
             screenVideoTrack = track
 
             sessions.forEach { (peerId, session) ->
@@ -376,46 +401,68 @@ class GroupWebRtcManager(
             }
             _localVideoTrack.value = track
             _isScreenSharing.value = true
+            baseManager.setAudioModeForCall(isSpeakerRouting)
             true
         }.getOrElse { err ->
-            Log.e(TAG, "Group screen share failed: ${err.message}")
-            runCatching { capturer.stopCapture() }
-            runCatching { capturer.dispose() }
-            runCatching { helper.dispose() }
-            runCatching { source.dispose() }
+            Log.e(TAG, "Group screen share failed: ${err.message}", err)
+            runCatching { capturer?.stopCapture() }
+            runCatching { capturer?.dispose() }
+            runCatching { helper?.dispose() }
+            runCatching { source?.dispose() }
             false
         }
     }
 
-    fun stopScreenShare(restoreCamera: Boolean = true) {
-        val hadScreen = _isScreenSharing.value || screenCapturer != null
+    fun stopScreenShare(restoreCamera: Boolean = true, immediateDispose: Boolean = false) = synchronized(screenShareLock) {
+        val hadScreen = _isScreenSharing.value || screenCapturer != null || screenVideoTrack != null
         _isScreenSharing.value = false
-        runCatching { screenCapturer?.stopCapture() }
-        runCatching { screenCapturer?.dispose() }
+
+        val oldCapturer = screenCapturer
+        val oldHelper = screenTextureHelper
+        val oldTrack = screenVideoTrack
+        val oldSource = screenVideoSource
         screenCapturer = null
-        runCatching { screenTextureHelper?.dispose() }
         screenTextureHelper = null
-        runCatching { screenVideoTrack?.dispose() }
         screenVideoTrack = null
-        runCatching { screenVideoSource?.dispose() }
         screenVideoSource = null
 
+        // CRITICAL: Detach all peer senders and UI sinks BEFORE disposing the track/source
         if (hadScreen) {
             val camTrack = cameraVideoTrack
+            val restore = restoreCamera && camTrack != null && isSessionActive
+            _localVideoTrack.value = if (restore) camTrack else null
             sessions.values.forEach { session ->
-                if (restoreCamera && camTrack != null) {
-                    session.videoSender?.setTrack(camTrack, false)
-                } else {
-                    session.videoSender?.setTrack(null, false)
+                runCatching {
+                    if (restore) {
+                        session.videoSender?.setTrack(camTrack, false)
+                    } else {
+                        session.videoSender?.setTrack(null, false)
+                    }
                 }
             }
-            _localVideoTrack.value = if (restoreCamera) camTrack else null
+        }
+
+        runCatching { oldCapturer?.stopCapture() }
+        runCatching { oldCapturer?.dispose() }
+        if (immediateDispose) {
+            runCatching { oldHelper?.dispose() }
+            runCatching { oldTrack?.dispose() }
+            runCatching { oldSource?.dispose() }
+        } else if (oldHelper != null || oldTrack != null || oldSource != null) {
+            mainHandler.postDelayed({
+                runCatching { oldTrack?.dispose() }
+                runCatching { oldSource?.dispose() }
+                runCatching { oldHelper?.dispose() }
+            }, 350L)
+        }
+        if (hadScreen && isSessionActive) {
+            baseManager.setAudioModeForCall(isSpeakerRouting)
         }
     }
 
     fun stopAll() {
         isSessionActive = false
-        stopScreenShare(restoreCamera = false)
+        stopScreenShare(restoreCamera = false, immediateDispose = true)
         _localVideoTrack.value = null
         _remoteVideoTracks.value = emptyMap()
         _connectedPeerIds.value = emptySet()
@@ -466,20 +513,16 @@ class GroupWebRtcManager(
         val rawH: Int
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = wm.maximumWindowMetrics.bounds
-            rawW = bounds.width().coerceAtLeast(360)
-            rawH = bounds.height().coerceAtLeast(640)
+            rawW = bounds.width().coerceAtLeast(320)
+            rawH = bounds.height().coerceAtLeast(480)
         } else {
             val dm = DisplayMetrics()
             @Suppress("DEPRECATION")
             wm.defaultDisplay?.getRealMetrics(dm)
-            rawW = dm.widthPixels.coerceAtLeast(360)
-            rawH = dm.heightPixels.coerceAtLeast(640)
+            rawW = dm.widthPixels.coerceAtLeast(320)
+            rawH = dm.heightPixels.coerceAtLeast(480)
         }
-        val maxSide = 1080f
-        val scale = minOf(1f, maxSide / maxOf(rawW, rawH).toFloat())
-        val evenW = ((rawW * scale).toInt() and 1.inv()).coerceAtLeast(360)
-        val evenH = ((rawH * scale).toInt() and 1.inv()).coerceAtLeast(360)
-        return evenW to evenH
+        return baseManager.alignScreenShareDimensions(rawW, rawH)
     }
 
     private open class SimpleSdpObserver : SdpObserver {

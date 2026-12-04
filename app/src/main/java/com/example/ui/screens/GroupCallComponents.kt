@@ -11,6 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
@@ -72,7 +75,10 @@ import com.example.core.model.CallState
 import com.example.core.model.DeviceRole
 import com.example.core.model.InCallChatBubble
 import com.example.core.model.PeerDevice
+import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.PulseStatusDot
 import com.example.ui.components.WebRtcVideoView
+import com.example.ui.components.liquidSpecularBorder
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.StatusCryAlert
 import com.example.ui.theme.StatusOnline
@@ -254,20 +260,23 @@ private fun ParticipantVideoTile(
     val showVideo = tile.videoTrack != null && (tile.isCameraEnabled || tile.isScreenSharing)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(
                 Brush.linearGradient(
-                    listOf(Color(0xFF1A2230), Color(0xFF111620))
+                    listOf(Color(0xFF1A2230), Color(0xFF10151F))
                 )
             )
             .border(
-                width = if (tile.isScreenSharing || isPinned) 2.dp else 1.dp,
-                color = when {
-                    tile.isScreenSharing -> MaterialTheme.colorScheme.primary
-                    isPinned -> StatusOnline
-                    else -> Color.White.copy(alpha = 0.14f)
-                },
-                shape = RoundedCornerShape(16.dp)
+                border = liquidSpecularBorder(
+                    accentColor = when {
+                        tile.isScreenSharing -> MaterialTheme.colorScheme.primary
+                        isPinned -> StatusOnline
+                        else -> null
+                    },
+                    isDarkGlass = true,
+                    highlighted = tile.isScreenSharing || isPinned
+                ),
+                shape = RoundedCornerShape(18.dp)
             )
             .clickable(onClick = onClick)
             .testTag("group_tile_${tile.id}")
@@ -370,23 +379,24 @@ private fun ParticipantVideoTile(
         }
 
         // Bottom Name & Status Pill
-        Surface(
-            color = Color.Black.copy(alpha = 0.65f),
-            shape = RoundedCornerShape(10.dp),
+        LiquidGlassSurface(
+            darkOverlayMode = true,
+            shape = CircleShape,
+            elevation = 2.dp,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(8.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (tile.isConnected) StatusOnline else StatusCryAlert)
+                PulseStatusDot(
+                    isOnline = tile.isConnected,
+                    activeColor = StatusOnline,
+                    inactiveColor = StatusCryAlert,
+                    size = 7.dp
                 )
                 Text(
                     text = tile.name,
@@ -423,23 +433,27 @@ fun FloatingReactionsOverlay(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalAlignment = Alignment.End
         ) {
-            reactions.takeLast(5).forEach { r ->
-                Surface(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            reactions.takeLast(4).forEach { r ->
+                androidx.compose.runtime.key(r.id) {
+                    LiquidGlassSurface(
+                        darkOverlayMode = true,
+                        shape = RoundedCornerShape(18.dp),
+                        elevation = 4.dp
                     ) {
-                        Text(text = r.emoji, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = r.senderName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(text = r.emoji, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = r.senderName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -608,6 +622,7 @@ fun AddParticipantToCallDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StartGroupCallDialog(
     peers: List<PeerDevice>,
@@ -625,7 +640,10 @@ fun StartGroupCallDialog(
         onDismissRequest = onDismiss,
         title = { Text(strings.startGroupCallTitle) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = groupName,
                     onValueChange = { groupName = it },
@@ -691,7 +709,10 @@ fun StartGroupCallDialog(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 val chosen = candidates.filter { selectedIds.contains(it.deviceId) }
                 FilledTonalButton(
                     onClick = {
@@ -703,7 +724,12 @@ fun StartGroupCallDialog(
                 ) {
                     Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(strings.audioBtn)
+                    Text(
+                        text = strings.audioBtn,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Button(
                     onClick = {
@@ -715,13 +741,18 @@ fun StartGroupCallDialog(
                 ) {
                     Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(strings.videoBtn)
+                    Text(
+                        text = strings.videoBtn,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(strings.cancelBtn)
+                Text(strings.cancelBtn, maxLines = 1, softWrap = false)
             }
         }
     )

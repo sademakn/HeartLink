@@ -26,7 +26,13 @@ import com.example.core.model.VideoFilterMode
 import com.example.data.local.BabyMonitorConfig
 import com.example.data.local.ChatStorageStats
 import com.example.data.local.DeviceIdentity
+import com.example.data.local.MediaExportHelper
 import com.example.data.repository.ChatActionFeedback
+import com.example.network.discovery.LocalLanInterface
+import com.example.network.discovery.NetworkUtils
+import com.example.network.share.HostedLanFile
+import com.example.network.transfer.TransferProgress
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,6 +44,13 @@ import kotlinx.coroutines.launch
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
 import java.io.File
+
+enum class CallWindowMode {
+    FULLSCREEN,
+    HALF_PAGE,
+    MINI_PIP,
+    HIDDEN
+}
 
 class IntercomViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -58,6 +71,8 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     val webConnected: StateFlow<Boolean> = coordinator.tvCastServer.webConnected
     val parentTalkingToStation: StateFlow<Boolean> = coordinator.parentTalkingToStation
     val localIp: StateFlow<String> = coordinator.localIp
+    val localInterfaces: StateFlow<List<LocalLanInterface>> = coordinator.localInterfaces
+    val portalToken: StateFlow<String> = coordinator.portalToken
     val activeSignalingPort: StateFlow<Int> = repo.signalingEngine.activePort
     val activeHttpPort: StateFlow<Int> = coordinator.tvCastServer.activeHttpPort
     val activeHttpsPort: StateFlow<Int> = coordinator.tvCastServer.activeHttpsPort
@@ -100,6 +115,7 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     val recentCallLogs: StateFlow<List<CallLogEntity>> = chatRepo.recentCallLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val chatStorageStats: StateFlow<ChatStorageStats> = chatRepo.storageStats
+    val transferProgress: StateFlow<Map<String, TransferProgress>> = chatRepo.transferProgress
     val chatFeedback: SharedFlow<ChatActionFeedback> = chatRepo.feedback
 
     private val _manualIpStatus = MutableStateFlow<String?>(null)
@@ -108,8 +124,35 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     private val _isPingingManualIp = MutableStateFlow(false)
     val isPingingManualIp: StateFlow<Boolean> = _isPingingManualIp.asStateFlow()
 
+    private val _callWindowMode = MutableStateFlow(CallWindowMode.FULLSCREEN)
+    val callWindowMode: StateFlow<CallWindowMode> = _callWindowMode.asStateFlow()
+
     init {
         coordinator.startLanStack()
+        viewModelScope.launch {
+            var previousIdleOrRinging = true
+            coordinator.callState.collect { st ->
+                when (st) {
+                    is CallState.Idle, is CallState.IncomingRinging, is CallState.OutgoingRinging -> {
+                        _callWindowMode.value = CallWindowMode.FULLSCREEN
+                        previousIdleOrRinging = true
+                    }
+                    is CallState.Connecting -> {
+                        if (previousIdleOrRinging) {
+                            _callWindowMode.value = CallWindowMode.FULLSCREEN
+                        }
+                        previousIdleOrRinging = false
+                    }
+                    else -> {
+                        previousIdleOrRinging = false
+                    }
+                }
+            }
+        }
+    }
+
+    fun setCallWindowMode(mode: CallWindowMode) {
+        _callWindowMode.value = mode
     }
 
     fun refreshLanDiscovery() = coordinator.refreshNetwork()
@@ -125,6 +168,20 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun setDefaultBandwidthMode(mode: BandwidthMode) = coordinator.setDefaultBandwidthMode(mode)
 
     fun setChatRetentionDays(days: Int) = coordinator.setChatRetentionDays(days)
+
+    fun setNetworkPasscode(passcode: String) = coordinator.setNetworkPasscode(passcode)
+
+    fun rotatePortalToken() = coordinator.rotatePortalToken()
+
+    fun getDirectConnectLink(): String {
+        val id = identity.value
+        return NetworkUtils.buildPeerConnectLink(
+            ip = localIp.value,
+            port = activeSignalingPort.value,
+            deviceId = id.uuid,
+            nickname = id.nickname
+        )
+    }
 
     fun saveDevice(peer: PeerDevice, customName: String? = null) {
         viewModelScope.launch { repo.saveDevice(peer, customName) }
@@ -212,11 +269,41 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun sendStationCommand(commandType: String, commandValue: String) =
         coordinator.sendStationCommand(commandType, commandValue)
 
+    val hostedFiles: StateFlow<List<HostedLanFile>> = coordinator.tvCastServer.fileShareManager.hostedFiles
+
     fun startTvCast() = coordinator.startTvCast()
     fun stopTvCast() = coordinator.stopTvCast()
-    fun getTvCastUrl(): String = "http://${localIp.value}:${activeHttpPort.value}/tv"
-    fun getWebCallUrl(): String = "https://${localIp.value}:${activeHttpsPort.value}/call"
-    fun getBabyWebUrl(): String = "https://${localIp.value}:${activeHttpsPort.value}/baby"
+    fun getTvCastUrl(): String =
+        coordinator.securityManager.appendTokenToUrl("http://${localIp.value}:${activeHttpPort.value}/tv")
+    fun getWebCallUrl(): String =
+        coordinator.securityManager.appendTokenToUrl("https://${localIp.value}:${activeHttpsPort.value}/call")
+    fun getBabyWebUrl(): String =
+        coordinator.securityManager.appendTokenToUrl("https://${localIp.value}:${activeHttpsPort.value}/baby")
+    fun getFileHubUrl(): String =
+        coordinator.securityManager.appendTokenToUrl("http://${localIp.value}:${activeHttpPort.value}/files")
+    fun getHostedFileUrl(file: HostedLanFile): String =
+        coordinator.securityManager.appendTokenToUrl("http://${localIp.value}:${activeHttpPort.value}${file.buildPath()}")
+
+    fun addHostedFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.tvCastServer.fileShareManager.addFilesFromUris(uris)
+        }
+    }
+
+    fun addHostedFolder(treeUri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.tvCastServer.fileShareManager.addFolderTreeUri(treeUri)
+        }
+    }
+
+    fun removeHostedFile(fileId: String) {
+        coordinator.tvCastServer.fileShareManager.removeFile(fileId)
+    }
+
+    fun clearHostedFiles() {
+        coordinator.tvCastServer.fileShareManager.clearAll()
+    }
 
     fun armBabyStation() = coordinator.armBabyStation()
     fun disarmBabyStation() = coordinator.disarmBabyStation()
@@ -283,7 +370,7 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun markThreadRead(threadId: String) {
-        viewModelScope.launch { chatRepo.markThreadRead(threadId) }
+        viewModelScope.launch { chatRepo.markThreadRead(threadId, peers.value) }
     }
 
     fun sendChatText(
@@ -348,6 +435,33 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
 
     fun removeMessageMedia(messageId: String, notifyPeers: List<PeerDevice> = emptyList()) {
         viewModelScope.launch { chatRepo.removeMediaFromMessage(messageId, notifyPeers) }
+    }
+
+    fun saveMessageMediaToGallery(messageId: String) {
+        viewModelScope.launch { chatRepo.saveMessageMediaToGallery(messageId) }
+    }
+
+    fun saveMessageMediaToUri(messageId: String, destUri: Uri) {
+        viewModelScope.launch { chatRepo.saveMessageMediaToSafUri(messageId, destUri) }
+    }
+
+    fun downloadRemoteMediaToDownloads(messageId: String) {
+        viewModelScope.launch { chatRepo.downloadRemoteMediaToDownloads(messageId, peers.value) }
+    }
+
+    fun downloadRemoteMediaToUri(messageId: String, destUri: Uri) {
+        viewModelScope.launch { chatRepo.downloadRemoteMediaToUri(messageId, destUri, peers.value) }
+    }
+
+    fun cancelMediaDownload(messageId: String) {
+        chatRepo.cancelMediaDownload(messageId)
+    }
+
+    fun openMessageMedia(pathOrUri: String, mimeType: String?) {
+        val ok = MediaExportHelper.openWithSystemViewer(getApplication(), pathOrUri, mimeType)
+        if (!ok) {
+            chatRepo.emitOpenMediaFailed()
+        }
     }
 
     fun clearThreadMedia(threadId: String) {

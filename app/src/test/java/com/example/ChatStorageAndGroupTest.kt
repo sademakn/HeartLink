@@ -240,6 +240,65 @@ class ChatStorageAndGroupTest {
         assertEquals("❤️", decoded?.reactionEmoji)
     }
 
+    @Test
+    fun readReceiptSignalingAndStatusTransitionsWork() = runBlocking {
+        val moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build()
+        val adapter = moshi.adapter(SignalingMessage::class.java)
+
+        val readSignal = SignalingMessage(
+            type = SignalingType.CHAT_READ,
+            senderId = "dev-2",
+            senderName = "Dad",
+            senderIp = "192.168.1.30",
+            senderPort = 8990,
+            senderTransferPort = 8992,
+            groupId = "grp-family",
+            messageIds = listOf("msg-1", "msg-2"),
+            readUpToTimestamp = 1_750_000_000_000L
+        )
+        val decoded = adapter.fromJson(adapter.toJson(readSignal))
+        assertNotNull(decoded)
+        assertEquals(SignalingType.CHAT_READ, decoded?.type)
+        assertEquals(8992, decoded?.senderTransferPort)
+        assertEquals(listOf("msg-1", "msg-2"), decoded?.messageIds)
+        assertEquals(1_750_000_000_000L, decoded?.readUpToTimestamp)
+
+        chatDao.upsertMessage(
+            ChatMessageEntity(
+                id = "msg-1",
+                threadId = "peer1",
+                isGroup = false,
+                senderId = "me",
+                senderName = "Me",
+                text = "Hello",
+                status = "SENT",
+                timestamp = 1000L
+            )
+        )
+        chatDao.upsertMessage(
+            ChatMessageEntity(
+                id = "msg-2",
+                threadId = "peer1",
+                isGroup = false,
+                senderId = "me",
+                senderName = "Me",
+                text = "Movie link",
+                status = "SENT",
+                timestamp = 2000L
+            )
+        )
+
+        assertEquals(2, chatDao.getPendingOutgoingMessages("me").size)
+        chatDao.markMessagesDelivered(listOf("msg-1"))
+        assertEquals("DELIVERED", chatDao.getMessageById("msg-1")?.status)
+        assertEquals("SENT", chatDao.getMessageById("msg-2")?.status)
+
+        chatDao.markMessagesReadUpTo("peer1", "me", 2000L)
+        assertEquals("READ", chatDao.getMessageById("msg-1")?.status)
+        assertEquals("READ", chatDao.getMessageById("msg-2")?.status)
+        assertEquals(0, chatDao.getPendingOutgoingMessages("me").size)
+    }
+
     private class FakeChatDao : ChatDao {
         private val groups = MutableStateFlow<List<ChatGroupEntity>>(emptyList())
         private val messages = MutableStateFlow<List<ChatMessageEntity>>(emptyList())
@@ -262,6 +321,35 @@ class ChatStorageAndGroupTest {
         override suspend fun markThreadRead(threadId: String) {
             messages.value = messages.value.map { if (it.threadId == threadId) it.copy(isRead = true) else it }
         }
+        override suspend fun getUnreadIncomingMessages(threadId: String, myDeviceId: String): List<ChatMessageEntity> =
+            messages.value.filter { it.threadId == threadId && it.senderId != myDeviceId && !it.isRead }
+        override suspend fun markMessagesDelivered(ids: List<String>) {
+            val idSet = ids.toSet()
+            messages.value = messages.value.map {
+                if (idSet.contains(it.id) && (it.status == "SENDING" || it.status == "SENT")) {
+                    it.copy(status = "DELIVERED")
+                } else it
+            }
+        }
+        override suspend fun markMessagesReadByIds(ids: List<String>, myDeviceId: String) {
+            val idSet = ids.toSet()
+            messages.value = messages.value.map {
+                if (idSet.contains(it.id) && it.senderId == myDeviceId) {
+                    it.copy(status = "READ", isRead = true)
+                } else it
+            }
+        }
+        override suspend fun markMessagesReadUpTo(threadId: String, myDeviceId: String, upToTs: Long) {
+            messages.value = messages.value.map {
+                if (it.threadId == threadId && it.senderId == myDeviceId && it.timestamp <= upToTs &&
+                    it.status in setOf("SENDING", "SENT", "DELIVERED")
+                ) {
+                    it.copy(status = "READ", isRead = true)
+                } else it
+            }
+        }
+        override suspend fun getPendingOutgoingMessages(myDeviceId: String): List<ChatMessageEntity> =
+            messages.value.filter { it.senderId == myDeviceId && it.status == "SENT" }.sortedBy { it.timestamp }
         override suspend fun updateReactions(messageId: String, reactionsCsv: String) {
             messages.value = messages.value.map { if (it.id == messageId) it.copy(reactionsCsv = reactionsCsv) else it }
         }

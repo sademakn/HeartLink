@@ -277,11 +277,32 @@ object VideoSnapshotHelper {
         lateinit var sink: VideoSink
         sink = VideoSink { frame ->
             if (!captured.compareAndSet(false, true)) return@VideoSink
-            runCatching { track.removeSink(sink) }
-            val savedName = saveFrameAsJpeg(context, frame)
-            mainHandler.post { onResult(savedName != null, savedName) }
+            val retained = runCatching {
+                frame.retain()
+                true
+            }.getOrDefault(false)
+            mainHandler.post { runCatching { track.removeSink(sink) } }
+            if (retained) {
+                Thread({
+                    val savedName = try {
+                        saveFrameAsJpeg(context, frame)
+                    } finally {
+                        runCatching { frame.release() }
+                    }
+                    mainHandler.post { onResult(savedName != null, savedName) }
+                }, "HearthSnapshotWorker").start()
+            } else {
+                val savedName = saveFrameAsJpeg(context, frame)
+                mainHandler.post { onResult(savedName != null, savedName) }
+            }
         }
-        track.addSink(sink)
+        val attached = runCatching {
+            track.addSink(sink)
+            true
+        }.getOrDefault(false)
+        if (!attached) {
+            mainHandler.post { onResult(false, null) }
+        }
     }
 
     private fun saveFrameAsJpeg(context: Context, frame: VideoFrame): String? {

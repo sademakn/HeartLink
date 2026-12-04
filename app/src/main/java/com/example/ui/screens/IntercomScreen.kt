@@ -1,32 +1,43 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChildCare
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -61,28 +72,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.core.model.ActiveLanCallRoom
 import com.example.core.model.AppLanguage
 import com.example.core.model.DeviceRole
 import com.example.core.model.PeerDevice
 import com.example.data.local.DeviceIdentity
+import com.example.network.discovery.LocalLanInterface
 import com.example.network.discovery.NetworkUtils
+import com.example.network.share.HostedLanFile
+import com.example.ui.components.HttpFileShareDialog
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.MonogramGlassAvatar
 import com.example.ui.components.PermissionStatusBanner
+import com.example.ui.components.PulseStatusDot
 import com.example.ui.components.WebLinkShareDialog
+import com.example.ui.components.copyToClipboard
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.StatusOffline
 import com.example.ui.theme.StatusOnline
+import kotlinx.coroutines.delay
 
 @Composable
 fun IntercomScreen(
     identity: DeviceIdentity,
     localIp: String,
+    localInterfaces: List<LocalLanInterface> = emptyList(),
+    directConnectLink: String = "",
     signalingPort: Int,
     webCallUrl: String,
     webConnected: Boolean,
@@ -107,12 +132,22 @@ fun IntercomScreen(
     onOpenChat: (PeerDevice) -> Unit,
     onConnectBabyFeed: (PeerDevice) -> Unit,
     onExitApp: () -> Unit,
+    fileHubUrl: String = "",
+    hostedFiles: List<HostedLanFile> = emptyList(),
+    buildHostedFileUrl: (HostedLanFile) -> String = { "" },
+    onAddHostedFiles: (List<Uri>) -> Unit = {},
+    onAddHostedFolder: (Uri) -> Unit = {},
+    onRemoveHostedFile: (String) -> Unit = {},
+    onClearHostedFiles: () -> Unit = {},
+    onSuppressAutoPip: () -> Unit = {},
+    bottomContentPadding: Dp = 16.dp,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     var showManualIpDialog by remember { mutableStateOf(false) }
     var showEditNicknameDialog by remember { mutableStateOf(false) }
     var showWebLinkDialog by remember { mutableStateOf(false) }
+    var showHttpFileShareDialog by remember { mutableStateOf(false) }
     var showGroupCallDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var peerToRename by remember { mutableStateOf<PeerDevice?>(null) }
@@ -121,10 +156,8 @@ fun IntercomScreen(
     val nearbyPeers = remember(peers) { peers.filter { !it.isSaved } }
 
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, top = 14.dp, end = 16.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Studio Header Bar
@@ -151,6 +184,8 @@ fun IntercomScreen(
             DeviceIdentityCard(
                 identity = identity,
                 localIp = localIp,
+                localInterfaces = localInterfaces,
+                directConnectLink = directConnectLink,
                 signalingPort = signalingPort,
                 isBroadcasting = isBroadcasting,
                 onEditNickname = { showEditNicknameDialog = true }
@@ -206,6 +241,77 @@ fun IntercomScreen(
                             .testTag("refresh_lan_button")
                     )
                 }
+                LiquidGlassCard(
+                    onClick = { showHttpFileShareDialog = true },
+                    shape = MaterialTheme.shapes.medium,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    highlighted = hostedFiles.isNotEmpty(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                        .testTag("http_file_share_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        MonogramGlassAvatar(
+                            name = "HTTP",
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            secondaryColor = MaterialTheme.colorScheme.secondary,
+                            size = 42.dp,
+                            shape = RoundedCornerShape(13.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (hostedFiles.isNotEmpty()) Icons.Default.Http else Icons.Default.FolderOpen,
+                                contentDescription = strings.httpFileShareBtn,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.httpFileShareBtn,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (hostedFiles.isNotEmpty()) {
+                                    "${hostedFiles.size} ${strings.filesHostedBadge} • HTTP /files"
+                                } else {
+                                    strings.hostedFilesHubLinkLabel
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hostedFiles.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (hostedFiles.isNotEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape
+                            ) {
+                                Text(
+                                    text = hostedFiles.size.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -243,7 +349,8 @@ fun IntercomScreen(
                     onWatchBaby = { onConnectBabyFeed(peer) },
                     onSave = null,
                     onRename = { peerToRename = peer },
-                    onDelete = { onDeleteDevice(peer.deviceId) }
+                    onDelete = { onDeleteDevice(peer.deviceId) },
+                    modifier = Modifier.animateItem()
                 )
             }
         }
@@ -273,7 +380,8 @@ fun IntercomScreen(
                     onWatchBaby = { onConnectBabyFeed(peer) },
                     onSave = { onSaveDevice(peer, null) },
                     onRename = null,
-                    onDelete = null
+                    onDelete = null,
+                    modifier = Modifier.animateItem()
                 )
             }
         }
@@ -296,6 +404,20 @@ fun IntercomScreen(
             url = webCallUrl,
             isGuestConnected = webConnected,
             onDismiss = { showWebLinkDialog = false }
+        )
+    }
+
+    if (showHttpFileShareDialog) {
+        HttpFileShareDialog(
+            fileHubUrl = fileHubUrl,
+            hostedFiles = hostedFiles,
+            buildDirectFileUrl = buildHostedFileUrl,
+            onAddFiles = onAddHostedFiles,
+            onAddFolder = onAddHostedFolder,
+            onRemoveFile = onRemoveHostedFile,
+            onClearAll = onClearHostedFiles,
+            onSuppressAutoPip = onSuppressAutoPip,
+            onDismiss = { showHttpFileShareDialog = false }
         )
     }
 
@@ -379,29 +501,34 @@ private fun StudioTopHeader(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "HearthLink",
                 style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (isActive) StatusOnline else StatusOffline)
+                PulseStatusDot(
+                    isOnline = isActive,
+                    activeColor = StatusOnline,
+                    inactiveColor = StatusOffline,
+                    size = 7.dp
                 )
                 Text(
                     text = lanBadge,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -410,15 +537,15 @@ private fun StudioTopHeader(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
+            LiquidGlassSurface(
                 onClick = onToggleLanguage,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("quick_language_toggle")
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .heightIn(min = 42.dp)
+                    .testTag("quick_language_toggle")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -436,15 +563,15 @@ private fun StudioTopHeader(
                 }
             }
 
-            Surface(
+            LiquidGlassSurface(
                 onClick = onOpenSettings,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("settings_button")
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .size(42.dp)
+                    .testTag("settings_button")
             ) {
                 Box(
-                    modifier = Modifier.padding(8.dp),
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -456,15 +583,16 @@ private fun StudioTopHeader(
                 }
             }
 
-            Surface(
+            LiquidGlassSurface(
                 onClick = onExitClick,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("exit_app_button")
+                accentColor = MaterialTheme.colorScheme.error,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .size(42.dp)
+                    .testTag("exit_app_button")
             ) {
                 Box(
-                    modifier = Modifier.padding(8.dp),
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -479,56 +607,68 @@ private fun StudioTopHeader(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeviceIdentityCard(
     identity: DeviceIdentity,
     localIp: String,
+    localInterfaces: List<LocalLanInterface>,
+    directConnectLink: String,
     signalingPort: Int,
     isBroadcasting: Boolean,
     onEditNickname: () -> Unit
 ) {
+    val context = LocalContext.current
     val strings = LocalAppStrings.current
-    OutlinedCard(
+    val hasHotspot = localInterfaces.any { it.isHotspotOrAp }
+    var copiedDirectLink by remember { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(copiedDirectLink) {
+        if (copiedDirectLink) {
+            delay(1800)
+            copiedDirectLink = false
+        }
+    }
+
+    LiquidGlassCard(
         shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
+        accentColor = MaterialTheme.colorScheme.primary,
+        highlighted = isBroadcasting,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(46.dp)
+                MonogramGlassAvatar(
+                    name = identity.nickname,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    secondaryColor = MaterialTheme.colorScheme.secondary,
+                    size = 48.dp,
+                    shape = RoundedCornerShape(15.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Wifi,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Wifi,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(23.dp)
+                    )
                 }
-                Spacer(Modifier.width(12.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = identity.nickname,
                             style = MaterialTheme.typography.titleLarge,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         IconButton(
                             onClick = onEditNickname,
@@ -547,29 +687,83 @@ private fun DeviceIdentityCard(
                     Text(
                         text = "${strings.localIpLabel}: $localIp:$signalingPort",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Surface(
-                color = if (isBroadcasting) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-                shape = CircleShape
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = if (isBroadcasting) "mDNS" else "LAN",
-                    style = MaterialTheme.typography.labelSmall,
+                Surface(
                     color = if (isBroadcasting) {
-                        MaterialTheme.colorScheme.onSecondaryContainer
+                        MaterialTheme.colorScheme.secondaryContainer
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.surfaceVariant
                     },
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+                    shape = CircleShape
+                ) {
+                    Text(
+                        text = if (isBroadcasting) "mDNS + UDP" else "LAN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isBroadcasting) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+
+                if (hasHotspot) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = strings.hotspotModeBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                if (directConnectLink.isNotBlank()) {
+                    Surface(
+                        onClick = {
+                            copyToClipboard(context, directConnectLink)
+                            copiedDirectLink = true
+                        },
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("copy_direct_connect_link_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (copiedDirectLink) Icons.Default.Check else Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (copiedDirectLink) strings.connectLinkCopiedToast else strings.copyConnectLinkBtn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -579,37 +773,43 @@ private fun DeviceIdentityCard(
 private fun ActionTile(
     icon: ImageVector,
     label: String,
-    accentColor: androidx.compose.ui.graphics.Color,
+    accentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    OutlinedCard(
+    LiquidGlassCard(
         onClick = onClick,
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        modifier = modifier.height(82.dp)
+        accentColor = accentColor,
+        modifier = modifier.heightIn(min = 88.dp)
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = accentColor,
-                modifier = Modifier.size(24.dp)
-            )
-            Spacer(Modifier.height(6.dp))
+            Surface(
+                shape = CircleShape,
+                color = accentColor.copy(alpha = 0.14f),
+                modifier = Modifier.size(38.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = accentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(7.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
@@ -629,17 +829,19 @@ private fun SectionHeader(title: String, count: Int) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground
         )
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = CircleShape
+        LiquidGlassSurface(
+            shape = CircleShape,
+            elevation = 0.dp
         ) {
             Text(
                 text = count.toString(),
                 style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
             )
         }
     }
@@ -647,12 +849,8 @@ private fun SectionHeader(title: String, count: Int) {
 
 @Composable
 private fun EmptyDevicesCard(title: String, subtitle: String) {
-    OutlinedCard(
+    LiquidGlassCard(
         shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -662,7 +860,7 @@ private fun EmptyDevicesCard(title: String, subtitle: String) {
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier.size(40.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -686,6 +884,7 @@ private fun EmptyDevicesCard(title: String, subtitle: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PeerDeviceCard(
     peer: PeerDevice,
@@ -695,20 +894,19 @@ private fun PeerDeviceCard(
     onWatchBaby: () -> Unit,
     onSave: (() -> Unit)?,
     onRename: (() -> Unit)?,
-    onDelete: (() -> Unit)?
+    onDelete: (() -> Unit)?,
+    modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     var menuExpanded by remember { mutableStateOf(false) }
 
-    OutlinedCard(
-        modifier = Modifier
+    LiquidGlassCard(
+        modifier = modifier
             .fillMaxWidth()
             .testTag("peer_card_${peer.deviceId}"),
         shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
+        accentColor = if (peer.isOnline) MaterialTheme.colorScheme.primary else null,
+        highlighted = false
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -718,33 +916,28 @@ private fun PeerDeviceCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (peer.role == DeviceRole.BABY_STATION) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.primaryContainer
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = when (peer.role) {
-                            DeviceRole.BABY_STATION -> Icons.Default.ChildCare
-                            DeviceRole.TV_RECEIVER -> Icons.Default.Tv
-                            DeviceRole.INTERCOM -> Icons.Default.Videocam
-                        },
-                        contentDescription = peer.role.name,
-                        tint = if (peer.role == DeviceRole.BABY_STATION) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        }
-                    )
+                val (c1, c2) = when (peer.role) {
+                    DeviceRole.BABY_STATION -> MaterialTheme.colorScheme.secondary to MaterialTheme.colorScheme.tertiary
+                    DeviceRole.TV_RECEIVER -> MaterialTheme.colorScheme.tertiary to MaterialTheme.colorScheme.primary
+                    DeviceRole.INTERCOM -> MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.secondary
                 }
+                MonogramGlassAvatar(
+                    name = peer.nickname,
+                    accentColor = c1,
+                    secondaryColor = c2,
+                    size = 46.dp,
+                    shape = RoundedCornerShape(14.dp),
+                    iconContent = if (peer.role != DeviceRole.INTERCOM) {
+                        {
+                            Icon(
+                                imageVector = if (peer.role == DeviceRole.BABY_STATION) Icons.Default.ChildCare else Icons.Default.Tv,
+                                contentDescription = peer.role.name,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    } else null
+                )
 
                 Spacer(Modifier.width(12.dp))
 
@@ -753,21 +946,25 @@ private fun PeerDeviceCard(
                         Text(
                             text = peer.nickname,
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (peer.isOnline) StatusOnline else StatusOffline)
+                        Spacer(Modifier.width(6.dp))
+                        PulseStatusDot(
+                            isOnline = peer.isOnline,
+                            activeColor = StatusOnline,
+                            inactiveColor = StatusOffline,
+                            size = 8.dp
                         )
                     }
                     Text(
                         text = "${peer.ipAddress}:${peer.port} • ${if (peer.isOnline) strings.online else strings.offline}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -805,41 +1002,63 @@ private fun PeerDeviceCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (peer.role == DeviceRole.BABY_STATION) {
                     Button(
                         onClick = onWatchBaby,
                         enabled = peer.isOnline,
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.widthIn(min = 140.dp)
                     ) {
                         Icon(Icons.Default.ChildCare, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(strings.monitorNurseryBtn)
+                        Text(
+                            text = strings.monitorNurseryBtn,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 } else {
                     Button(
                         onClick = onVideoCall,
                         enabled = peer.isOnline,
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.widthIn(min = 108.dp)
                     ) {
                         Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(strings.videoBtn)
+                        Text(
+                            text = strings.videoBtn,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     FilledTonalButton(
                         onClick = onAudioCall,
-                        enabled = peer.isOnline
+                        enabled = peer.isOnline,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.widthIn(min = 104.dp)
                     ) {
                         Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(strings.audioBtn)
+                        Text(
+                            text = strings.audioBtn,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     FilledTonalIconButton(
                         onClick = onChat,
-                        modifier = Modifier.testTag("peer_chat_button_${peer.deviceId}")
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("peer_chat_button_${peer.deviceId}")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = strings.tabChats)
                     }
@@ -848,7 +1067,14 @@ private fun PeerDeviceCard(
                 onSave?.let {
                     AssistChip(
                         onClick = it,
-                        label = { Text(strings.saveBtn) },
+                        label = {
+                            Text(
+                                text = strings.saveBtn,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.BookmarkAdd,
@@ -873,22 +1099,25 @@ private fun ManualIpDialog(
     val strings = LocalAppStrings.current
     var ipText by remember { mutableStateOf("192.168.1.") }
     var nameText by remember { mutableStateOf("") }
-    val valid = NetworkUtils.parseIpv4AndPort(ipText) != null
+    val valid = NetworkUtils.parseConnectInput(ipText) != null
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(strings.manualIpTitle) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    strings.manualIpHint,
+                    strings.manualIpMultiRouterHint,
                     style = MaterialTheme.typography.bodyMedium
                 )
                 OutlinedTextField(
                     value = ipText,
                     onValueChange = { ipText = it },
                     label = { Text(strings.ipv4Label) },
-                    placeholder = { Text("192.168.1.14") },
+                    placeholder = { Text("192.168.43.1 / hearthlink://connect?...") },
                     singleLine = true,
                     isError = ipText.isNotBlank() && !valid,
                     modifier = Modifier

@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,13 +44,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.core.model.AlertEventEntity
 import com.example.core.model.AlertType
 import com.example.core.model.DeviceRole
 import com.example.core.model.PeerDevice
+import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.MonogramGlassAvatar
+import com.example.ui.components.PulseStatusDot
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.StatusCryAlert
 import com.example.ui.theme.StatusOnline
@@ -56,6 +64,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BabyMonitorParentScreen(
     peers: List<PeerDevice>,
@@ -64,6 +73,7 @@ fun BabyMonitorParentScreen(
     onConnectToStation: (PeerDevice) -> Unit,
     onToggleAlertSubscription: (PeerDevice, Boolean) -> Unit,
     onClearAlerts: () -> Unit,
+    bottomContentPadding: Dp = 16.dp,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -76,19 +86,15 @@ fun BabyMonitorParentScreen(
     val dateFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(16.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "header_banner") {
-            OutlinedCard(
+            LiquidGlassCard(
                 shape = MaterialTheme.shapes.large,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                colors = CardDefaults.outlinedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
+                accentColor = MaterialTheme.colorScheme.secondary,
+                highlighted = true,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -96,19 +102,19 @@ fun BabyMonitorParentScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.size(44.dp)
+                    MonogramGlassAvatar(
+                        name = "BM",
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        secondaryColor = MaterialTheme.colorScheme.primary,
+                        size = 46.dp,
+                        shape = RoundedCornerShape(14.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.ChildCare,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.ChildCare,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
                     Column {
                         Text(
@@ -134,12 +140,8 @@ fun BabyMonitorParentScreen(
             }
             val motionCount = remember(alerts) { alerts.count { it.alertType == AlertType.MOTION.name } }
 
-            OutlinedCard(
+            LiquidGlassCard(
                 shape = MaterialTheme.shapes.large,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                colors = CardDefaults.outlinedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("nursery_insights_card")
@@ -167,11 +169,11 @@ fun BabyMonitorParentScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(StatusOnline)
+                            PulseStatusDot(
+                                isOnline = true,
+                                activeColor = StatusOnline,
+                                inactiveColor = StatusOnline,
+                                size = 9.dp
                             )
                             Text(
                                 text = strings.insightsAllQuiet,
@@ -211,18 +213,15 @@ fun BabyMonitorParentScreen(
         item(key = "stations_title") {
             Text(
                 text = strings.availableStationsTitle,
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
             )
         }
 
         if (stations.isEmpty() && fallbackPeers.isEmpty()) {
             item(key = "no_stations") {
-                OutlinedCard(
+                LiquidGlassCard(
                     shape = MaterialTheme.shapes.large,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    colors = CardDefaults.outlinedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -241,14 +240,13 @@ fun BabyMonitorParentScreen(
         } else {
             items(stations.ifEmpty { fallbackPeers }, key = { it.deviceId }) { station ->
                 val isSubscribed = subscribedStationIds.contains(station.deviceId)
-                OutlinedCard(
+                LiquidGlassCard(
                     shape = MaterialTheme.shapes.large,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    colors = CardDefaults.outlinedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
+                    accentColor = if (isSubscribed) MaterialTheme.colorScheme.primary else null,
+                    highlighted = isSubscribed,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateItem()
                         .testTag("station_card_${station.deviceId}")
                 ) {
                     Column(
@@ -257,16 +255,18 @@ fun BabyMonitorParentScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.padding(end = 8.dp)) {
                                 Text(
                                     text = station.nickname,
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = if (station.role == DeviceRole.BABY_STATION) {
@@ -275,10 +275,11 @@ fun BabyMonitorParentScreen(
                                         "${strings.lanPeerLabel} • ${station.ipAddress}"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(Modifier.width(10.dp))
                             Button(
                                 onClick = { onConnectToStation(station) },
                                 enabled = station.isOnline,
@@ -286,7 +287,12 @@ fun BabyMonitorParentScreen(
                             ) {
                                 Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.watchSootheBtn)
+                                Text(
+                                    text = strings.watchSootheBtn,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -365,12 +371,8 @@ fun BabyMonitorParentScreen(
 
         if (alerts.isEmpty()) {
             item(key = "no_alerts") {
-                OutlinedCard(
+                LiquidGlassCard(
                     shape = MaterialTheme.shapes.large,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    colors = CardDefaults.outlinedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -390,20 +392,13 @@ fun BabyMonitorParentScreen(
         } else {
             items(alerts, key = { it.id }) { event ->
                 val isCry = event.alertType == AlertType.BABY_CRY.name
-                OutlinedCard(
+                LiquidGlassCard(
                     shape = MaterialTheme.shapes.large,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isCry) {
-                            MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        }
-                    ),
-                    colors = CardDefaults.outlinedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+                    accentColor = if (isCry) MaterialTheme.colorScheme.error else null,
+                    highlighted = isCry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem()
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -482,7 +477,10 @@ private fun InsightStatPill(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

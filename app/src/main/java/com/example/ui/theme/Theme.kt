@@ -7,6 +7,7 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.core.model.AppThemeMode
 
@@ -25,6 +26,11 @@ private val DarkColorScheme = darkColorScheme(
     onBackground = StudioInkDark,
     surface = StudioSurfaceDark,
     onSurface = StudioInkDark,
+    surfaceContainerLowest = Color(0xFF0B0D11),
+    surfaceContainerLow = Color(0xFF14171D),
+    surfaceContainer = StudioSurfaceDark,
+    surfaceContainerHigh = StudioSurfaceHighDark,
+    surfaceContainerHighest = Color(0xFF2B303C),
     surfaceVariant = StudioSurfaceHighDark,
     onSurfaceVariant = StudioMutedDark,
     outline = StudioOutlineDark,
@@ -49,6 +55,11 @@ private val LightColorScheme = lightColorScheme(
     onBackground = LinenInkLight,
     surface = LinenSurfaceLight,
     onSurface = LinenInkLight,
+    surfaceContainerLowest = Color(0xFFF3F0EA),
+    surfaceContainerLow = Color(0xFFFAF8F4),
+    surfaceContainer = LinenSurfaceLight,
+    surfaceContainerHigh = LinenSurfaceHighLight,
+    surfaceContainerHighest = Color(0xFFE3DEC8),
     surfaceVariant = LinenSurfaceHighLight,
     onSurfaceVariant = LinenMutedLight,
     outline = LinenOutlineLight,
@@ -59,9 +70,9 @@ private val LightColorScheme = lightColorScheme(
 )
 
 val HearthShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 

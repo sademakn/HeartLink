@@ -43,8 +43,9 @@ class ChatStorageManager(
     companion object {
         const val DEFAULT_RETENTION_DAYS = 30
         const val MAX_RETENTION_DAYS = 30
-        const val MAX_STORAGE_BYTES: Long = 2L * 1024L * 1024L * 1024L // 2.00 GB hard limit
-        const val MAX_SINGLE_MEDIA_BYTES: Long = 256L * 1024L * 1024L // 256 MB per LAN transfer safety cap
+        const val MAX_STORAGE_BYTES: Long = 2L * 1024L * 1024L * 1024L // 2.00 GB hard internal cache limit
+        const val MAX_SINGLE_MEDIA_BYTES: Long = 256L * 1024L * 1024L // 256 MB auto-cache safety limit
+        const val AUTO_CACHE_MEDIA_THRESHOLD_BYTES: Long = 64L * 1024L * 1024L // Files <= 64 MB auto-cache in chat_media/; larger stream directly
         private const val DAY_MS = 24L * 60L * 60L * 1000L
     }
 
@@ -101,25 +102,25 @@ class ChatStorageManager(
         var purgedCount = 0
         if (expiredMessages.isNotEmpty()) {
             expiredMessages.forEach { msg ->
-                msg.mediaLocalPath?.let { path -> runCatching { File(path).delete() } }
+                deleteIfInternalFile(msg.mediaLocalPath)
             }
             purgedCount = chatDao.deleteMessagesOlderThan(cutoffMs)
         }
         runCatching { callLogDao.deleteLogsOlderThan(cutoffMs) }
 
-        // 2. Enforce 2 GB hard storage ceiling by evicting oldest removable media first
+        // 2. Enforce 2 GB hard storage ceiling by evicting oldest removable internal media first
         var totalUsed = computeUsedBytesLocked()
         if (totalUsed > capBytes) {
             val mediaMessages = chatDao.getMessagesWithMediaOldestFirst()
             for (msg in mediaMessages) {
                 if (totalUsed <= capBytes) break
                 val path = msg.mediaLocalPath
-                if (!path.isNullOrBlank()) {
-                    runCatching { File(path).delete() }
+                if (isInternalMediaPath(path)) {
+                    deleteIfInternalFile(path)
+                    chatDao.markMediaRemoved(msg.id, "REMOVED_STORAGE_LIMIT")
+                    purgedCount++
+                    totalUsed = computeUsedBytesLocked()
                 }
-                chatDao.markMediaRemoved(msg.id, "REMOVED_STORAGE_LIMIT")
-                purgedCount++
-                totalUsed = computeUsedBytesLocked()
             }
         }
 
@@ -167,7 +168,7 @@ class ChatStorageManager(
         val expired = chatDao.getMessagesOlderThan(cutoffMs)
         if (expired.isNotEmpty()) {
             expired.forEach { msg ->
-                msg.mediaLocalPath?.let { path -> runCatching { File(path).delete() } }
+                deleteIfInternalFile(msg.mediaLocalPath)
             }
             chatDao.deleteMessagesOlderThan(cutoffMs)
         }
@@ -178,9 +179,11 @@ class ChatStorageManager(
             val candidates = chatDao.getMessagesWithMediaOldestFirst()
             for (msg in candidates) {
                 if (totalUsed + incomingBytes <= capBytes) break
-                msg.mediaLocalPath?.let { path -> runCatching { File(path).delete() } }
-                chatDao.markMediaRemoved(msg.id, "REMOVED_STORAGE_LIMIT")
-                totalUsed = computeUsedBytesLocked()
+                if (isInternalMediaPath(msg.mediaLocalPath)) {
+                    deleteIfInternalFile(msg.mediaLocalPath)
+                    chatDao.markMediaRemoved(msg.id, "REMOVED_STORAGE_LIMIT")
+                    totalUsed = computeUsedBytesLocked()
+                }
             }
         }
 
@@ -191,7 +194,7 @@ class ChatStorageManager(
 
     suspend fun removeMediaFromMessage(messageId: String, retentionDays: Int = DEFAULT_RETENTION_DAYS) = mutex.withLock {
         val msg = chatDao.getMessageById(messageId)
-        msg?.mediaLocalPath?.let { path -> runCatching { File(path).delete() } }
+        deleteIfInternalFile(msg?.mediaLocalPath)
         chatDao.markMediaRemoved(messageId, "REMOVED_BY_USER")
         refreshStatsLocked(retentionDays)
     }
@@ -199,7 +202,7 @@ class ChatStorageManager(
     suspend fun clearThreadMedia(threadId: String, retentionDays: Int = DEFAULT_RETENTION_DAYS) = mutex.withLock {
         val candidates = chatDao.getMessagesWithMediaOldestFirst().filter { it.threadId == threadId }
         candidates.forEach { msg ->
-            msg.mediaLocalPath?.let { path -> runCatching { File(path).delete() } }
+            deleteIfInternalFile(msg.mediaLocalPath)
         }
         chatDao.markThreadMediaRemoved(threadId, "REMOVED_BY_USER")
         refreshStatsLocked(retentionDays)
@@ -265,5 +268,15 @@ class ChatStorageManager(
         val shmFile = File(dbFile.parentFile, "${dbFile.name}-shm")
         if (shmFile.exists()) sum += shmFile.length()
         return sum
+    }
+
+    private fun isInternalMediaPath(path: String?): Boolean {
+        return !path.isNullOrBlank() && !path.startsWith("content://")
+    }
+
+    private fun deleteIfInternalFile(path: String?) {
+        if (isInternalMediaPath(path) && path != null) {
+            runCatching { File(path).delete() }
+        }
     }
 }
