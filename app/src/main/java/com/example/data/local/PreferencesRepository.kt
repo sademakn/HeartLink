@@ -29,7 +29,8 @@ data class DeviceIdentity(
     val tvModeEnabled: Boolean,
     val bandwidthMode: BandwidthMode,
     val language: AppLanguage = AppLanguage.EN,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val chatRetentionDays: Int = 30
 )
 
 data class BabyMonitorConfig(
@@ -63,6 +64,7 @@ class PreferencesRepository(private val context: Context) {
         val SUBSCRIBED_STATION_IDS = stringSetPreferencesKey("subscribed_station_ids")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val CHAT_RETENTION_DAYS = intPreferencesKey("chat_retention_days")
     }
 
     val subscribedStationIdsFlow: Flow<Set<String>> = context.dataStore.data.map { prefs ->
@@ -82,6 +84,7 @@ class PreferencesRepository(private val context: Context) {
         val lang = AppLanguage.entries.firstOrNull { it.code == langCode } ?: AppLanguage.EN
         val themeStr = prefs[Keys.THEME_MODE] ?: AppThemeMode.SYSTEM.name
         val theme = runCatching { AppThemeMode.valueOf(themeStr) }.getOrDefault(AppThemeMode.SYSTEM)
+        val retentionDays = (prefs[Keys.CHAT_RETENTION_DAYS] ?: 30).coerceIn(1, 30)
         DeviceIdentity(
             uuid = uuid,
             nickname = nickname,
@@ -89,7 +92,8 @@ class PreferencesRepository(private val context: Context) {
             tvModeEnabled = tvMode,
             bandwidthMode = bw,
             language = lang,
-            themeMode = theme
+            themeMode = theme,
+            chatRetentionDays = retentionDays
         )
     }
 
@@ -178,5 +182,9 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setChatRetentionDays(days: Int) {
+        context.dataStore.edit { it[Keys.CHAT_RETENTION_DAYS] = days.coerceIn(1, 30) }
     }
 }

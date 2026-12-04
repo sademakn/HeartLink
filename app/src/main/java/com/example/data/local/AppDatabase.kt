@@ -5,16 +5,27 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.example.core.model.AlertEventEntity
+import com.example.core.model.CallLogEntity
+import com.example.core.model.ChatGroupEntity
+import com.example.core.model.ChatMessageEntity
 import com.example.core.model.ContactEntity
 
 @Database(
-    entities = [ContactEntity::class, AlertEventEntity::class],
-    version = 1,
+    entities = [
+        ContactEntity::class,
+        AlertEventEntity::class,
+        ChatGroupEntity::class,
+        ChatMessageEntity::class,
+        CallLogEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun contactDao(): ContactDao
     abstract fun alertEventDao(): AlertEventDao
+    abstract fun chatDao(): ChatDao
+    abstract fun callLogDao(): CallLogDao
 
     companion object {
         @Volatile
@@ -26,7 +37,9 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "hearthlink_lan.db"
-                ).build().also { INSTANCE = it }
+                ).fallbackToDestructiveMigration(true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

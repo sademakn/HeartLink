@@ -9,6 +9,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -18,9 +20,14 @@ import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.origin
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
+import java.io.File
 import io.ktor.server.websocket.WebSockets as ServerWebSockets
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.DefaultWebSocketSession
@@ -67,6 +74,9 @@ class SignalingEngine {
     private var startJob: Job? = null
     private val activeInboundSessions = ConcurrentHashMap<String, DefaultWebSocketSession>()
     private val activeOutboundSessions = ConcurrentHashMap<String, DefaultWebSocketSession>()
+
+    @Volatile
+    var mediaFileProvider: ((String) -> File?)? = null
 
     private val httpClient = HttpClient(ClientCIO) {
         install(ClientWebSockets)
@@ -133,6 +143,19 @@ class SignalingEngine {
                         routing {
                             get("/health") {
                                 call.respondText("HEARTHLINK_OK", ContentType.Text.Plain, HttpStatusCode.OK)
+                            }
+                            get("/chat-media/{mediaId}") {
+                                val mediaId = call.parameters["mediaId"]
+                                val file = mediaId?.let { mediaFileProvider?.invoke(it) }
+                                if (file != null && file.exists() && file.isFile) {
+                                    call.respondOutputStream(ContentType.Application.OctetStream, HttpStatusCode.OK) {
+                                        file.inputStream().use { input ->
+                                            input.copyTo(this, bufferSize = 16 * 1024)
+                                        }
+                                    }
+                                } else {
+                                    call.respond(HttpStatusCode.NotFound)
+                                }
                             }
                             webSocket("/ws") {
                                 val remoteHost = call.request.origin.remoteHost
@@ -216,6 +239,44 @@ class SignalingEngine {
             val response = pingClient.get("http://$ip:$port/health")
             response.status == HttpStatusCode.OK && response.bodyAsText().contains("HEARTHLINK_OK")
         }.getOrDefault(false)
+    }
+
+    suspend fun downloadMedia(
+        ip: String,
+        port: Int,
+        mediaId: String,
+        destFile: File,
+        maxBytes: Long
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            destFile.parentFile?.mkdirs()
+            val safeId = mediaId.replace(Regex("[^a-zA-Z0-9._-]"), "")
+            if (safeId.isBlank()) return@runCatching false
+            var ok = false
+            httpClient.prepareGet("http://$ip:$port/chat-media/$safeId").execute { response ->
+                if (response.status != HttpStatusCode.OK) return@execute
+                val channel: ByteReadChannel = response.bodyAsChannel()
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                destFile.outputStream().use { out ->
+                    while (!channel.isClosedForRead) {
+                        val n = channel.readAvailable(buf, 0, buf.size)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) {
+                            throw IllegalStateException("Media exceeds cap")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+                ok = total > 0L
+            }
+            if (!ok) runCatching { destFile.delete() }
+            ok
+        }.getOrElse {
+            runCatching { destFile.delete() }
+            false
+        }
     }
 
     suspend fun sendMessage(

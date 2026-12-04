@@ -93,6 +93,52 @@ data class AlertEventEntity(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "chat_groups")
+data class ChatGroupEntity(
+    @PrimaryKey val groupId: String,
+    val name: String,
+    val memberIdsCsv: String,
+    val memberNamesCsv: String = "",
+    val createdById: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "chat_messages")
+data class ChatMessageEntity(
+    @PrimaryKey val id: String,
+    val threadId: String, // peer deviceId for direct, or groupId for group chat
+    val isGroup: Boolean,
+    val senderId: String,
+    val senderName: String,
+    val text: String = "",
+    val replyToId: String? = null,
+    val replyPreview: String? = null,
+    val mediaId: String? = null,
+    val mediaType: String = "NONE", // NONE, IMAGE, VIDEO, AUDIO, FILE
+    val mediaLocalPath: String? = null,
+    val mediaFileName: String? = null,
+    val mediaMimeType: String? = null,
+    val mediaSizeBytes: Long = 0L,
+    val mediaStatus: String = "NONE", // NONE, READY, DOWNLOADING, REMOVED_BY_USER, REMOVED_EXPIRED, REMOVED_STORAGE_LIMIT, FAILED
+    val reactionsCsv: String = "", // e.g. "deviceId:❤️,device2:👍"
+    val status: String = "SENT", // SENDING, SENT, DELIVERED, FAILED
+    val isRead: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "call_logs")
+data class CallLogEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val peerIdsCsv: String,
+    val isGroup: Boolean,
+    val isVideo: Boolean,
+    val direction: String, // OUTGOING, INCOMING, MISSED
+    val durationSec: Long = 0L,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
 data class PeerDevice(
     val deviceId: String,
     val nickname: String,
@@ -103,6 +149,46 @@ data class PeerDevice(
     val isOnline: Boolean = false,
     val isManual: Boolean = false,
     val lastSeenAt: Long = 0L
+)
+
+data class GroupParticipantUi(
+    val peerId: String,
+    val name: String,
+    val ipAddress: String,
+    val port: Int = 8989,
+    val isConnected: Boolean = false,
+    val isMicMuted: Boolean = false,
+    val isCameraEnabled: Boolean = true,
+    val isScreenSharing: Boolean = false,
+    val isHandRaised: Boolean = false
+)
+
+data class CallReactionUi(
+    val id: String,
+    val senderName: String,
+    val emoji: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class InCallChatBubble(
+    val id: String,
+    val senderName: String,
+    val text: String,
+    val isMine: Boolean,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class ActiveLanCallRoom(
+    val callId: String,
+    val groupId: String?,
+    val title: String,
+    val hostId: String,
+    val hostName: String,
+    val hostIp: String,
+    val hostPort: Int,
+    val isVideo: Boolean,
+    val participantCount: Int,
+    val lastSeenAt: Long = System.currentTimeMillis()
 )
 
 object SignalingType {
@@ -120,6 +206,27 @@ object SignalingType {
     const val WATCH_SUBSCRIBE = "WATCH_SUBSCRIBE"
     const val WATCH_UNSUBSCRIBE = "WATCH_UNSUBSCRIBE"
     const val STATION_COMMAND = "STATION_COMMAND"
+
+    // Group Video/Voice Calls & Screen Share & WhatsApp/Telegram Features
+    const val GROUP_CALL_INVITE = "GROUP_CALL_INVITE"
+    const val GROUP_CALL_JOIN = "GROUP_CALL_JOIN"
+    const val GROUP_CALL_ROSTER = "GROUP_CALL_ROSTER"
+    const val GROUP_CALL_SDP_OFFER = "GROUP_CALL_SDP_OFFER"
+    const val GROUP_CALL_SDP_ANSWER = "GROUP_CALL_SDP_ANSWER"
+    const val GROUP_CALL_ICE = "GROUP_CALL_ICE"
+    const val GROUP_CALL_STATE = "GROUP_CALL_STATE"
+    const val GROUP_CALL_LEAVE = "GROUP_CALL_LEAVE"
+    const val GROUP_CALL_ANNOUNCE = "GROUP_CALL_ANNOUNCE"
+    const val CALL_UPGRADE_TO_GROUP = "CALL_UPGRADE_TO_GROUP"
+    const val CALL_REACTION = "CALL_REACTION"
+    const val CALL_STATE_SYNC = "CALL_STATE_SYNC"
+    const val CALL_IN_CALL_CHAT = "CALL_IN_CALL_CHAT"
+
+    // Direct & Group LAN Chat
+    const val CHAT_MESSAGE = "CHAT_MESSAGE"
+    const val CHAT_GROUP_SYNC = "CHAT_GROUP_SYNC"
+    const val CHAT_REACTION = "CHAT_REACTION"
+    const val CHAT_MEDIA_REMOVED = "CHAT_MEDIA_REMOVED"
 }
 
 @JsonClass(generateAdapter = true)
@@ -143,6 +250,27 @@ data class SignalingMessage(
     val pttActive: Boolean? = null,
     val commandType: String? = null,
     val commandValue: String? = null,
+    // Group calls, screen sharing & chat metadata
+    val groupId: String? = null,
+    val groupName: String? = null,
+    val memberIds: List<String>? = null,
+    val memberNames: List<String>? = null,
+    val memberEndpoints: List<String>? = null, // encoded "id|name|ip|port"
+    val targetPeerId: String? = null,
+    val isScreenSharing: Boolean? = null,
+    val isMicMuted: Boolean? = null,
+    val isCameraEnabled: Boolean? = null,
+    val isHandRaised: Boolean? = null,
+    val reactionEmoji: String? = null,
+    val messageId: String? = null,
+    val chatText: String? = null,
+    val replyToId: String? = null,
+    val replyPreview: String? = null,
+    val mediaId: String? = null,
+    val mediaType: String? = null,
+    val mediaFileName: String? = null,
+    val mediaMimeType: String? = null,
+    val mediaSizeBytes: Long? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -153,7 +281,11 @@ sealed class CallState {
         val callId: String,
         val peer: PeerDevice,
         val isVideo: Boolean,
-        val isBabyFeed: Boolean = false
+        val isBabyFeed: Boolean = false,
+        val isGroup: Boolean = false,
+        val groupId: String? = null,
+        val groupName: String? = null,
+        val invitedPeers: List<PeerDevice> = emptyList()
     ) : CallState()
 
     data class IncomingRinging(
@@ -162,14 +294,21 @@ sealed class CallState {
         val peerName: String,
         val peerIp: String,
         val peerPort: Int,
-        val isVideo: Boolean
+        val isVideo: Boolean,
+        val isGroup: Boolean = false,
+        val groupId: String? = null,
+        val groupName: String? = null,
+        val participantCount: Int = 2
     ) : CallState()
 
     data class Connecting(
         val callId: String,
         val peer: PeerDevice,
         val isVideo: Boolean,
-        val isBabyFeed: Boolean = false
+        val isBabyFeed: Boolean = false,
+        val isGroup: Boolean = false,
+        val groupId: String? = null,
+        val groupName: String? = null
     ) : CallState()
 
     data class Active(
@@ -184,7 +323,14 @@ sealed class CallState {
         val isUsingFrontCamera: Boolean,
         val bandwidthMode: BandwidthMode,
         val isPttHolding: Boolean = false,
-        val isTalkLocked: Boolean = false
+        val isTalkLocked: Boolean = false,
+        val isScreenSharing: Boolean = false,
+        val isRemoteScreenSharing: Boolean = false,
+        val isHandRaised: Boolean = false,
+        val isGroup: Boolean = false,
+        val groupId: String? = null,
+        val groupName: String? = null,
+        val participants: List<GroupParticipantUi> = emptyList()
     ) : CallState()
 
     data class Ended(val reason: String) : CallState()

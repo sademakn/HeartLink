@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -11,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,11 +31,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Brightness2
@@ -37,14 +44,19 @@ import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PresentToAll
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.AlertDialog
@@ -76,13 +88,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.core.model.BandwidthMode
+import com.example.core.model.CallReactionUi
 import com.example.core.model.CallState
+import com.example.core.model.DeviceRole
+import com.example.core.model.InCallChatBubble
 import com.example.core.model.LullabyMode
+import com.example.core.model.PeerDevice
 import com.example.core.model.VideoFilterMode
 import com.example.network.discovery.NetworkUtils
 import com.example.ui.components.WebRtcVideoView
@@ -96,8 +113,13 @@ import org.webrtc.VideoTrack
 @Composable
 fun ActiveCallScreen(
     callState: CallState,
+    localName: String,
     localVideoTrack: VideoTrack?,
     remoteVideoTrack: VideoTrack?,
+    groupRemoteTracks: Map<String, VideoTrack?>,
+    availablePeers: List<PeerDevice>,
+    callReactions: List<CallReactionUi>,
+    inCallChatMessages: List<InCallChatBubble>,
     eglBase: EglBase,
     isTvCasting: Boolean,
     tvConnected: Boolean,
@@ -113,6 +135,12 @@ fun ActiveCallScreen(
     onToggleCamera: () -> Unit,
     onSwitchCamera: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onStartScreenShare: (Intent) -> Unit,
+    onStopScreenShare: () -> Unit,
+    onToggleRaiseHand: () -> Unit,
+    onSendReaction: (String) -> Unit,
+    onSendInCallChat: (String) -> Unit,
+    onInvitePeerToCall: (PeerDevice) -> Unit,
     onSelectBandwidth: (BandwidthMode) -> Unit,
     onSelectVideoFilter: (VideoFilterMode) -> Unit,
     onCaptureSnapshot: ((Boolean, String?) -> Unit) -> Unit,
@@ -121,7 +149,16 @@ fun ActiveCallScreen(
     onStopTvCast: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
     var showTvDialog by remember { mutableStateOf(false) }
+
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            onStartScreenShare(result.data!!)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -131,7 +168,7 @@ fun ActiveCallScreen(
         when (callState) {
             is CallState.OutgoingRinging -> {
                 RingingOverlay(
-                    title = callState.peer.nickname,
+                    title = callState.groupName ?: callState.peer.nickname,
                     subtitle = "${strings.ringingLan} (${callState.peer.ipAddress})",
                     isIncoming = false,
                     onAccept = {},
@@ -141,11 +178,11 @@ fun ActiveCallScreen(
 
             is CallState.IncomingRinging -> {
                 RingingOverlay(
-                    title = callState.peerName,
-                    subtitle = if (callState.isVideo) {
-                        "${strings.incomingVideo} (${callState.peerIp})"
-                    } else {
-                        "${strings.incomingAudio} (${callState.peerIp})"
+                    title = callState.groupName ?: callState.peerName,
+                    subtitle = when {
+                        callState.isGroup -> "${strings.incomingGroupCall} • ${callState.participantCount} ${strings.participantsLabel}"
+                        callState.isVideo -> "${strings.incomingVideo} (${callState.peerIp})"
+                        else -> "${strings.incomingAudio} (${callState.peerIp})"
                     },
                     isIncoming = true,
                     onAccept = onAccept,
@@ -155,7 +192,7 @@ fun ActiveCallScreen(
 
             is CallState.Connecting -> {
                 RingingOverlay(
-                    title = callState.peer.nickname,
+                    title = callState.groupName ?: callState.peer.nickname,
                     subtitle = strings.connectingWebRtc,
                     isIncoming = false,
                     onAccept = {},
@@ -175,14 +212,17 @@ fun ActiveCallScreen(
 
             is CallState.Active -> {
                 var controlsVisible by remember(callState.callId) { mutableStateOf(true) }
-                var showTapHint by remember(callState.callId) { mutableStateOf(callState.isVideo) }
+                var showTapHint by remember(callState.callId) { mutableStateOf(callState.isVideo && !callState.isGroup) }
                 var showFxMenu by remember(callState.callId) { mutableStateOf(false) }
+                var showReactionPicker by remember(callState.callId) { mutableStateOf(false) }
+                var showInCallChatSheet by remember(callState.callId) { mutableStateOf(false) }
+                var showAddPersonDialog by remember(callState.callId) { mutableStateOf(false) }
                 var remoteNightBoost by remember(callState.callId) { mutableStateOf(false) }
                 var remoteLullabyOn by remember(callState.callId) { mutableStateOf(false) }
                 var snapshotFeedback by remember(callState.callId) { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(callState.callId, callState.isVideo) {
-                    if (callState.isVideo) {
+                    if (callState.isVideo && !callState.isGroup) {
                         delay(2600L)
                         showTapHint = false
                     }
@@ -195,47 +235,95 @@ fun ActiveCallScreen(
                     }
                 }
 
-                val showChrome = controlsVisible || !callState.isVideo
+                val hasAnyVideoSurface = callState.isGroup ||
+                    callState.isVideo ||
+                    callState.isRemoteScreenSharing ||
+                    callState.isScreenSharing ||
+                    remoteVideoTrack != null
+                val showChrome = controlsVisible || !hasAnyVideoSurface
                 val pipTopPadding by animateDpAsState(
                     targetValue = if (showChrome) 72.dp else 16.dp,
                     animationSpec = tween(durationMillis = 240),
                     label = "pip_top_padding"
                 )
 
-                // Fullscreen remote video with tap-to-toggle fullscreen controls
-                Box(modifier = Modifier.fillMaxSize()) {
-                    if (callState.isVideo) {
-                        WebRtcVideoView(
-                            videoTrack = remoteVideoTrack,
-                            eglBase = eglBase,
-                            mirror = false,
-                            placeholderText = strings.connectingWebRtc,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        AudioOnlyCallBackdrop(peerName = callState.peer.nickname)
+                // Stage: either Group Call Grid or 1:1 Fullscreen video/screen/audio backdrop
+                if (callState.isGroup) {
+                    GroupCallStage(
+                        callState = callState,
+                        localName = localName,
+                        localVideoTrack = localVideoTrack,
+                        groupRemoteTracks = groupRemoteTracks,
+                        eglBase = eglBase,
+                        onToggleStageChrome = { controlsVisible = !controlsVisible }
+                    )
+                } else {
+                    val showRemoteVideo = callState.isVideo || callState.isRemoteScreenSharing || remoteVideoTrack != null
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (showRemoteVideo) {
+                            WebRtcVideoView(
+                                videoTrack = remoteVideoTrack,
+                                eglBase = eglBase,
+                                mirror = false,
+                                fitInside = callState.isRemoteScreenSharing,
+                                placeholderText = strings.connectingWebRtc,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            AudioOnlyCallBackdrop(peerName = callState.peer.nickname)
+                        }
+
+                        if (showRemoteVideo) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(callState.callId) {
+                                        detectTapGestures(
+                                            onTap = {
+                                                controlsVisible = !controlsVisible
+                                                showTapHint = false
+                                            }
+                                        )
+                                    }
+                                    .testTag("active_call_video_canvas")
+                            )
+                        }
                     }
 
-                    if (callState.isVideo) {
+                    // Local Camera or Screen Share PIP (1:1 calls)
+                    if (!callState.isBabyFeed && ((callState.isVideo && callState.isCameraEnabled) || callState.isScreenSharing)) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(callState.callId) {
-                                    detectTapGestures(
-                                        onTap = {
-                                            controlsVisible = !controlsVisible
-                                            showTapHint = false
-                                        }
-                                    )
-                                }
-                                .testTag("active_call_video_canvas")
-                        )
+                                .align(Alignment.TopEnd)
+                                .statusBarsPadding()
+                                .padding(top = pipTopPadding, end = 16.dp)
+                                .size(width = 108.dp, height = 156.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(
+                                    width = if (callState.isScreenSharing) 2.dp else 1.5.dp,
+                                    color = if (callState.isScreenSharing) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        Color.White.copy(alpha = 0.45f)
+                                    },
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                        ) {
+                            WebRtcVideoView(
+                                videoTrack = localVideoTrack,
+                                eglBase = eglBase,
+                                mirror = !callState.isScreenSharing && callState.isUsingFrontCamera,
+                                fitInside = callState.isScreenSharing,
+                                placeholderText = if (callState.isScreenSharing) strings.screenSharingBadge else strings.cameraLabel,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
 
                 // Brief discoverability hint when video call starts
                 AnimatedVisibility(
-                    visible = showTapHint && showChrome && snapshotFeedback == null,
+                    visible = showTapHint && showChrome && snapshotFeedback == null && !callState.isGroup,
                     enter = fadeIn(tween(200)),
                     exit = fadeOut(tween(300)),
                     modifier = Modifier.align(Alignment.Center)
@@ -253,6 +341,64 @@ fun ActiveCallScreen(
                     }
                 }
 
+                // Active Screen Share Banner with 1-tap Stop
+                AnimatedVisibility(
+                    visible = callState.isScreenSharing,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 66.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("screen_share_active_banner")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.PresentToAll,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = strings.sharingScreenBanner,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Surface(
+                                onClick = onStopScreenShare,
+                                color = MaterialTheme.colorScheme.error,
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("stop_screen_share_chip")
+                            ) {
+                                Text(
+                                    text = strings.stopSharingLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Floating WhatsApp/Telegram Emoji Reactions
+                FloatingReactionsOverlay(
+                    reactions = callReactions,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = 188.dp)
+                )
+
                 // Snapshot saved toast badge
                 AnimatedVisibility(
                     visible = snapshotFeedback != null,
@@ -261,7 +407,7 @@ fun ActiveCallScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 74.dp)
+                        .padding(top = 104.dp)
                 ) {
                     Surface(
                         color = StatusOnline.copy(alpha = 0.92f),
@@ -285,27 +431,6 @@ fun ActiveCallScreen(
                                 color = Color.Black
                             )
                         }
-                    }
-                }
-
-                // Local Camera PIP
-                if (callState.isVideo && callState.isCameraEnabled && !callState.isBabyFeed) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                            .padding(top = pipTopPadding, end = 16.dp)
-                            .size(width = 108.dp, height = 156.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                    ) {
-                        WebRtcVideoView(
-                            videoTrack = localVideoTrack,
-                            eglBase = eglBase,
-                            mirror = callState.isUsingFrontCamera,
-                            placeholderText = strings.cameraLabel,
-                            modifier = Modifier.fillMaxSize()
-                        )
                     }
                 }
 
@@ -356,12 +481,37 @@ fun ActiveCallScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        if (callState.isVideo && !callState.isBabyFeed) {
+                        if (!callState.isBabyFeed) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                AnimatedVisibility(visible = showFxMenu) {
+                                AnimatedVisibility(visible = showReactionPicker) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        listOf("❤️", "👍", "😂", "👏", "🔥").forEach { emoji ->
+                                            Surface(
+                                                onClick = {
+                                                    onSendReaction(emoji)
+                                                    showReactionPicker = false
+                                                },
+                                                color = Color.Black.copy(alpha = 0.78f),
+                                                shape = CircleShape,
+                                                modifier = Modifier.testTag("reaction_btn_$emoji")
+                                            ) {
+                                                Text(
+                                                    text = emoji,
+                                                    style = MaterialTheme.typography.titleLarge,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = showFxMenu && callState.isVideo) {
                                     Row(
                                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -390,52 +540,164 @@ fun ActiveCallScreen(
                                 }
 
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    // Screen Share (works in BOTH Group & 1:1 Video or Voice calls)
                                     FilterChip(
-                                        selected = showFxMenu || videoFilterMode != VideoFilterMode.NATURAL,
-                                        onClick = { showFxMenu = !showFxMenu },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.AutoFixHigh,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        },
-                                        label = { Text(strings.videoFxLabel) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            containerColor = Color.Black.copy(alpha = 0.62f),
-                                            labelColor = Color.White,
-                                            iconColor = Color.White,
-                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                        ),
-                                        modifier = Modifier.testTag("call_fx_toggle_button")
-                                    )
-                                    FilterChip(
-                                        selected = false,
+                                        selected = callState.isScreenSharing,
                                         onClick = {
-                                            onCaptureSnapshot { ok, _ ->
-                                                snapshotFeedback = if (ok) strings.snapshotSavedToast else null
+                                            if (callState.isScreenSharing) {
+                                                onStopScreenShare()
+                                            } else {
+                                                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                                screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
                                             }
                                         },
                                         leadingIcon = {
                                             Icon(
-                                                Icons.Default.PhotoCamera,
+                                                if (callState.isScreenSharing) Icons.Default.StopScreenShare else Icons.Default.PresentToAll,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         },
-                                        label = { Text(strings.snapshotBtn) },
+                                        label = {
+                                            Text(if (callState.isScreenSharing) strings.stopSharingLabel else strings.shareScreenLabel)
+                                        },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            containerColor = Color.Black.copy(alpha = 0.62f),
+                                            containerColor = Color.Black.copy(alpha = 0.65f),
+                                            labelColor = Color.White,
+                                            iconColor = Color.White,
+                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier.testTag("call_share_screen_button")
+                                    )
+
+                                    // Add Person (upgrades 1:1 call to Group or invites more peers)
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { showAddPersonDialog = true },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text(strings.addPersonLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = Color.Black.copy(alpha = 0.65f),
                                             labelColor = Color.White,
                                             iconColor = Color.White
                                         ),
-                                        modifier = Modifier.testTag("call_snapshot_button")
+                                        modifier = Modifier.testTag("call_add_person_button")
                                     )
+
+                                    // Raise Hand
+                                    FilterChip(
+                                        selected = callState.isHandRaised,
+                                        onClick = onToggleRaiseHand,
+                                        leadingIcon = {
+                                            Icon(Icons.Default.PanTool, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text(if (callState.isHandRaised) strings.handRaisedLabel else strings.raiseHandLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = Color.Black.copy(alpha = 0.65f),
+                                            labelColor = Color.White,
+                                            iconColor = Color.White,
+                                            selectedContainerColor = Color(0xFFF59E0B),
+                                            selectedLabelColor = Color.Black,
+                                            selectedLeadingIconColor = Color.Black
+                                        ),
+                                        modifier = Modifier.testTag("call_raise_hand_button")
+                                    )
+
+                                    // Reactions Picker Toggle
+                                    FilterChip(
+                                        selected = showReactionPicker,
+                                        onClick = { showReactionPicker = !showReactionPicker },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.EmojiEmotions, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text(strings.reactionsLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = Color.Black.copy(alpha = 0.65f),
+                                            labelColor = Color.White,
+                                            iconColor = Color.White
+                                        ),
+                                        modifier = Modifier.testTag("call_reactions_button")
+                                    )
+
+                                    // In-Call Quick Chat
+                                    FilterChip(
+                                        selected = showInCallChatSheet,
+                                        onClick = { showInCallChatSheet = true },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = {
+                                            Text(
+                                                if (inCallChatMessages.isNotEmpty()) {
+                                                    "${strings.inCallChatLabel} (${inCallChatMessages.size})"
+                                                } else {
+                                                    strings.inCallChatLabel
+                                                }
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = Color.Black.copy(alpha = 0.65f),
+                                            labelColor = Color.White,
+                                            iconColor = Color.White
+                                        ),
+                                        modifier = Modifier.testTag("call_in_call_chat_button")
+                                    )
+
+                                    if (callState.isVideo) {
+                                        FilterChip(
+                                            selected = showFxMenu || videoFilterMode != VideoFilterMode.NATURAL,
+                                            onClick = { showFxMenu = !showFxMenu },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.AutoFixHigh,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            label = { Text(strings.videoFxLabel) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                containerColor = Color.Black.copy(alpha = 0.65f),
+                                                labelColor = Color.White,
+                                                iconColor = Color.White,
+                                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                            ),
+                                            modifier = Modifier.testTag("call_fx_toggle_button")
+                                        )
+                                        if (!callState.isGroup) {
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = {
+                                                    onCaptureSnapshot { ok, _ ->
+                                                        snapshotFeedback = if (ok) strings.snapshotSavedToast else null
+                                                    }
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Default.PhotoCamera,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                label = { Text(strings.snapshotBtn) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    containerColor = Color.Black.copy(alpha = 0.65f),
+                                                    labelColor = Color.White,
+                                                    iconColor = Color.White
+                                                ),
+                                                modifier = Modifier.testTag("call_snapshot_button")
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -589,6 +851,31 @@ fun ActiveCallScreen(
                         }
                     }
                 }
+                if (showInCallChatSheet) {
+                    InCallChatBottomSheet(
+                        messages = inCallChatMessages,
+                        onSendMessage = onSendInCallChat,
+                        onDismiss = { showInCallChatSheet = false }
+                    )
+                }
+
+                if (showAddPersonDialog) {
+                    val alreadyInIds = if (callState.isGroup) {
+                        callState.participants.map { it.peerId }.toSet()
+                    } else {
+                        setOf(callState.peer.deviceId)
+                    }
+                    val addable = availablePeers.filter {
+                        it.isOnline &&
+                            it.role != DeviceRole.BABY_STATION &&
+                            !alreadyInIds.contains(it.deviceId)
+                    }
+                    AddParticipantToCallDialog(
+                        availablePeers = addable,
+                        onInvitePeer = onInvitePeerToCall,
+                        onDismiss = { showAddPersonDialog = false }
+                    )
+                }
             }
 
             CallState.Idle -> Unit
@@ -641,7 +928,7 @@ private fun CallTopHud(
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(
-                    text = callState.peer.nickname,
+                    text = callState.groupName ?: callState.peer.nickname,
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White
                 )
@@ -653,8 +940,13 @@ private fun CallTopHud(
                             .background(StatusOnline)
                     )
                     Spacer(Modifier.width(6.dp))
+                    val subtitleSuffix = if (callState.isGroup) {
+                        " • ${callState.participants.size + 1} ${strings.participantsLabel}"
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = "LAN P2P • $timerText",
+                        text = "LAN P2P • $timerText$subtitleSuffix",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.85f)
                     )

@@ -16,10 +16,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,6 +30,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -41,11 +45,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.CircleShape
 import com.example.core.model.AppLanguage
 import com.example.core.model.AppThemeMode
 import com.example.core.model.BandwidthMode
+import com.example.data.local.ChatStorageStats
 import com.example.data.local.DeviceIdentity
 import com.example.ui.i18n.LocalAppStrings
 
@@ -53,11 +60,15 @@ import com.example.ui.i18n.LocalAppStrings
 @Composable
 fun SettingsSheet(
     identity: DeviceIdentity,
+    storageStats: ChatStorageStats,
     onDismiss: () -> Unit,
     onUpdateNickname: (String) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
     onSelectBandwidth: (BandwidthMode) -> Unit,
+    onSelectChatRetentionDays: (Int) -> Unit,
+    onClearAllChatMedia: () -> Unit,
+    onClearAllChats: () -> Unit,
     onToggleTvMode: (Boolean) -> Unit,
     onRequestExit: () -> Unit
 ) {
@@ -208,6 +219,84 @@ fun SettingsSheet(
                             label = { Text(bw.label) },
                             modifier = Modifier.testTag("quality_chip_${bw.name.lowercase()}")
                         )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Local Chat Storage & Auto-Retention (Max 30 Days & 2.00 GB Hard Cap)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Storage,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = strings.storageManagerTitle,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Text(
+                    text = strings.storageWarningBody,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LinearProgressIndicator(
+                    progress = { storageStats.usageFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(CircleShape)
+                )
+                Text(
+                    text = "${strings.storageUsedLabel}: ${formatBytesCompact(storageStats.usedBytes)} / 2.00 GB",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Text(
+                    text = strings.autoDeleteLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(7, 14, 30).forEach { days ->
+                        FilterChip(
+                            selected = identity.chatRetentionDays == days,
+                            onClick = { onSelectChatRetentionDays(days) },
+                            label = { Text("${days}d") },
+                            modifier = Modifier.testTag("retention_chip_${days}d")
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onClearAllChatMedia,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_clear_media_button")
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.clearAllMediaBtn, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onClearAllChats,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_clear_history_button")
+                    ) {
+                        Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.clearChatHistoryBtn, maxLines = 1)
                     }
                 }
             }

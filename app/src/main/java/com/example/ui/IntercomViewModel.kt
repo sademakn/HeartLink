@@ -1,35 +1,49 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.HearthLinkApp
 import com.example.babymonitor.AudioTelemetry
 import com.example.core.CallCoordinator
+import com.example.core.model.ActiveLanCallRoom
 import com.example.core.model.AlertEventEntity
 import com.example.core.model.AppLanguage
 import com.example.core.model.AppThemeMode
 import com.example.core.model.BandwidthMode
+import com.example.core.model.CallLogEntity
+import com.example.core.model.CallReactionUi
 import com.example.core.model.CallState
+import com.example.core.model.ChatGroupEntity
+import com.example.core.model.ChatMessageEntity
 import com.example.core.model.DeviceRole
+import com.example.core.model.InCallChatBubble
 import com.example.core.model.LullabyMode
 import com.example.core.model.PeerDevice
 import com.example.core.model.VideoFilterMode
 import com.example.data.local.BabyMonitorConfig
+import com.example.data.local.ChatStorageStats
 import com.example.data.local.DeviceIdentity
+import com.example.data.repository.ChatActionFeedback
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
+import java.io.File
 
 class IntercomViewModel(application: Application) : AndroidViewModel(application) {
 
     val coordinator: CallCoordinator = (application as HearthLinkApp).coordinator
     private val repo = coordinator.repository
+    private val chatRepo = coordinator.chatRepository
 
     val identity: StateFlow<DeviceIdentity> = coordinator.identity
     val peers: StateFlow<List<PeerDevice>> = repo.peers
@@ -60,9 +74,33 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     val lullabyMode: StateFlow<LullabyMode> = coordinator.soothingAudio.mode
     val videoFilterMode: StateFlow<VideoFilterMode> = coordinator.webRtcManager.videoFilterMode
 
-    val localVideoTrack: StateFlow<VideoTrack?> = coordinator.webRtcManager.localVideoTrack
+    val localVideoTrack: StateFlow<VideoTrack?> = combine(
+        coordinator.callState,
+        coordinator.webRtcManager.localVideoTrack,
+        coordinator.groupWebRtcManager.localVideoTrack
+    ) { state, singleTrack, groupTrack ->
+        val active = state as? CallState.Active
+        if (active?.isGroup == true) groupTrack else singleTrack
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     val remoteVideoTrack: StateFlow<VideoTrack?> = coordinator.webRtcManager.remoteVideoTrack
+    val groupRemoteVideoTracks: StateFlow<Map<String, VideoTrack?>> = coordinator.groupWebRtcManager.remoteVideoTracks
     val eglBase: EglBase = coordinator.webRtcManager.eglBase
+
+    // Group Calls, Screen Share & WhatsApp/Telegram In-Call features
+    val activeLanGroupCalls: StateFlow<List<ActiveLanCallRoom>> = coordinator.activeLanGroupCalls
+    val callReactions: StateFlow<List<CallReactionUi>> = coordinator.callReactions
+    val inCallChatMessages: StateFlow<List<InCallChatBubble>> = coordinator.inCallChatMessages
+
+    // Direct & Group LAN Chats, Call Logs & 2 GB / 30-Day Storage Guardrails
+    val chatGroups: StateFlow<List<ChatGroupEntity>> = chatRepo.groups
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allChatMessages: StateFlow<List<ChatMessageEntity>> = chatRepo.allMessages
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recentCallLogs: StateFlow<List<CallLogEntity>> = chatRepo.recentCallLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val chatStorageStats: StateFlow<ChatStorageStats> = chatRepo.storageStats
+    val chatFeedback: SharedFlow<ChatActionFeedback> = chatRepo.feedback
 
     private val _manualIpStatus = MutableStateFlow<String?>(null)
     val manualIpStatus: StateFlow<String?> = _manualIpStatus.asStateFlow()
@@ -85,6 +123,8 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun setThemeMode(mode: AppThemeMode) = coordinator.setThemeMode(mode)
 
     fun setDefaultBandwidthMode(mode: BandwidthMode) = coordinator.setDefaultBandwidthMode(mode)
+
+    fun setChatRetentionDays(days: Int) = coordinator.setChatRetentionDays(days)
 
     fun saveDevice(peer: PeerDevice, customName: String? = null) {
         viewModelScope.launch { repo.saveDevice(peer, customName) }
@@ -120,6 +160,28 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
         coordinator.startCall(peer, isVideo = isVideo, isBabyFeed = false)
     }
 
+    fun startGroupCall(
+        invitedPeers: List<PeerDevice>,
+        isVideo: Boolean,
+        groupId: String? = null,
+        groupName: String? = null
+    ) {
+        coordinator.startGroupCall(
+            invitedPeers = invitedPeers,
+            isVideo = isVideo,
+            groupId = groupId,
+            groupName = groupName
+        )
+    }
+
+    fun joinLanGroupCall(room: ActiveLanCallRoom) {
+        coordinator.joinLanGroupCall(room)
+    }
+
+    fun invitePeerToActiveCall(peer: PeerDevice) {
+        coordinator.invitePeerToActiveCall(peer)
+    }
+
     fun connectToBabyStation(station: PeerDevice) {
         coordinator.startCall(station, isVideo = true, isBabyFeed = true)
     }
@@ -138,6 +200,11 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun toggleCamera() = coordinator.toggleCamera()
     fun switchCamera() = coordinator.switchCamera()
     fun toggleSpeakerphone() = coordinator.toggleSpeakerphone()
+    fun startScreenShare(permissionData: Intent) = coordinator.startScreenShare(permissionData)
+    fun stopScreenShare() = coordinator.stopScreenShare()
+    fun toggleRaiseHand() = coordinator.toggleRaiseHand()
+    fun sendCallReaction(emoji: String) = coordinator.sendCallReaction(emoji)
+    fun sendInCallChat(text: String) = coordinator.sendInCallChat(text)
     fun setBandwidthMode(mode: BandwidthMode) = coordinator.setBandwidthMode(mode)
     fun setVideoFilterMode(mode: VideoFilterMode) = coordinator.setVideoFilterMode(mode)
     fun captureRemoteSnapshot(onResult: (Boolean, String?) -> Unit) = coordinator.captureRemoteSnapshot(onResult)
@@ -205,6 +272,106 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
 
     fun clearAlerts() {
         viewModelScope.launch { repo.clearAlerts() }
+    }
+
+    // --- Direct & Group Chat Actions ---
+    fun createChatGroup(name: String, members: List<PeerDevice>, onCreated: (ChatGroupEntity?) -> Unit = {}) {
+        viewModelScope.launch {
+            val group = chatRepo.createOrUpdateGroup(name = name, members = members)
+            onCreated(group)
+        }
+    }
+
+    fun markThreadRead(threadId: String) {
+        viewModelScope.launch { chatRepo.markThreadRead(threadId) }
+    }
+
+    fun sendChatText(
+        threadId: String,
+        isGroup: Boolean,
+        text: String,
+        targetPeers: List<PeerDevice>,
+        replyToId: String? = null,
+        replyPreview: String? = null
+    ) {
+        viewModelScope.launch {
+            chatRepo.sendTextMessage(
+                threadId = threadId,
+                isGroup = isGroup,
+                text = text,
+                targetPeers = targetPeers,
+                replyToId = replyToId,
+                replyPreview = replyPreview
+            )
+        }
+    }
+
+    fun sendChatMediaUri(
+        threadId: String,
+        isGroup: Boolean,
+        uri: Uri,
+        caption: String,
+        targetPeers: List<PeerDevice>,
+        forcedMediaType: String? = null
+    ) {
+        viewModelScope.launch {
+            chatRepo.sendMediaFromUri(
+                threadId = threadId,
+                isGroup = isGroup,
+                uri = uri,
+                caption = caption,
+                targetPeers = targetPeers,
+                forcedMediaType = forcedMediaType
+            )
+        }
+    }
+
+    fun sendVoiceNote(
+        threadId: String,
+        isGroup: Boolean,
+        audioFile: File,
+        targetPeers: List<PeerDevice>
+    ) {
+        viewModelScope.launch {
+            chatRepo.sendVoiceNoteFile(
+                threadId = threadId,
+                isGroup = isGroup,
+                audioFile = audioFile,
+                targetPeers = targetPeers
+            )
+        }
+    }
+
+    fun toggleMessageReaction(messageId: String, emoji: String, targetPeers: List<PeerDevice>) {
+        viewModelScope.launch { chatRepo.toggleReaction(messageId, emoji, targetPeers) }
+    }
+
+    fun removeMessageMedia(messageId: String, notifyPeers: List<PeerDevice> = emptyList()) {
+        viewModelScope.launch { chatRepo.removeMediaFromMessage(messageId, notifyPeers) }
+    }
+
+    fun clearThreadMedia(threadId: String) {
+        viewModelScope.launch { chatRepo.clearThreadMedia(threadId) }
+    }
+
+    fun clearAllChatMedia() {
+        viewModelScope.launch { chatRepo.clearAllMediaOnly() }
+    }
+
+    fun clearAllChats() {
+        viewModelScope.launch { chatRepo.clearAllChats() }
+    }
+
+    fun deleteChatGroup(groupId: String) {
+        viewModelScope.launch { chatRepo.deleteGroup(groupId) }
+    }
+
+    fun clearCallLogs() {
+        viewModelScope.launch { chatRepo.clearCallLogs() }
+    }
+
+    fun refreshStorageStats() {
+        viewModelScope.launch { chatRepo.runRetentionAndCapMaintenance() }
     }
 
     fun findBabyStations(list: List<PeerDevice>): List<PeerDevice> {

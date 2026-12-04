@@ -19,12 +19,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -42,6 +44,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.model.ActiveLanCallRoom
 import com.example.core.model.AppLanguage
 import com.example.core.model.DeviceRole
 import com.example.core.model.PeerDevice
@@ -85,6 +89,7 @@ fun IntercomScreen(
     isBroadcasting: Boolean,
     isScanning: Boolean,
     peers: List<PeerDevice>,
+    activeLanGroupCalls: List<ActiveLanCallRoom>,
     manualIpStatus: String?,
     isPingingManualIp: Boolean,
     onRefreshDiscovery: () -> Unit,
@@ -97,6 +102,9 @@ fun IntercomScreen(
     onRenameDevice: (String, String) -> Unit,
     onDeleteDevice: (String) -> Unit,
     onStartCall: (PeerDevice, Boolean) -> Unit,
+    onStartGroupCall: (List<PeerDevice>, Boolean, String?, String?) -> Unit,
+    onJoinLanGroupCall: (ActiveLanCallRoom) -> Unit,
+    onOpenChat: (PeerDevice) -> Unit,
     onConnectBabyFeed: (PeerDevice) -> Unit,
     onExitApp: () -> Unit,
     modifier: Modifier = Modifier
@@ -105,6 +113,7 @@ fun IntercomScreen(
     var showManualIpDialog by remember { mutableStateOf(false) }
     var showEditNicknameDialog by remember { mutableStateOf(false) }
     var showWebLinkDialog by remember { mutableStateOf(false) }
+    var showGroupCallDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var peerToRename by remember { mutableStateOf<PeerDevice?>(null) }
 
@@ -148,38 +157,63 @@ fun IntercomScreen(
             )
         }
 
-        // 3 Tactile Action Tiles (Web / iOS Link, Manual IP, Scan LAN)
+        // 2x2 Tactile Action Tiles (Group Call, Web / iOS Link, Manual IP, Scan LAN)
         item(key = "quick_actions") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                ActionTile(
-                    icon = Icons.Default.QrCode2,
-                    label = strings.webLinkBtn,
-                    accentColor = MaterialTheme.colorScheme.primary,
-                    onClick = { showWebLinkDialog = true },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("web_link_button")
-                )
-                ActionTile(
-                    icon = Icons.Default.AddLink,
-                    label = strings.manualIpBtn,
-                    accentColor = MaterialTheme.colorScheme.secondary,
-                    onClick = { showManualIpDialog = true },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("manual_ip_button")
-                )
-                ActionTile(
-                    icon = Icons.Default.Refresh,
-                    label = strings.scanLanDesc,
-                    accentColor = MaterialTheme.colorScheme.tertiary,
-                    onClick = onRefreshDiscovery,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("refresh_lan_button")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ActionTile(
+                        icon = Icons.Default.Groups,
+                        label = strings.groupCallBtn,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        onClick = { showGroupCallDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("group_call_button")
+                    )
+                    ActionTile(
+                        icon = Icons.Default.QrCode2,
+                        label = strings.webLinkBtn,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        onClick = { showWebLinkDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("web_link_button")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ActionTile(
+                        icon = Icons.Default.AddLink,
+                        label = strings.manualIpBtn,
+                        accentColor = MaterialTheme.colorScheme.tertiary,
+                        onClick = { showManualIpDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("manual_ip_button")
+                    )
+                    ActionTile(
+                        icon = Icons.Default.Refresh,
+                        label = strings.scanLanDesc,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        onClick = onRefreshDiscovery,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("refresh_lan_button")
+                    )
+                }
+            }
+        }
+
+        if (activeLanGroupCalls.isNotEmpty()) {
+            item(key = "live_lan_group_calls") {
+                LiveGroupCallsCard(
+                    rooms = activeLanGroupCalls,
+                    onJoinRoom = onJoinLanGroupCall
                 )
             }
         }
@@ -205,6 +239,7 @@ fun IntercomScreen(
                     peer = peer,
                     onVideoCall = { onStartCall(peer, true) },
                     onAudioCall = { onStartCall(peer, false) },
+                    onChat = { onOpenChat(peer) },
                     onWatchBaby = { onConnectBabyFeed(peer) },
                     onSave = null,
                     onRename = { peerToRename = peer },
@@ -234,6 +269,7 @@ fun IntercomScreen(
                     peer = peer,
                     onVideoCall = { onStartCall(peer, true) },
                     onAudioCall = { onStartCall(peer, false) },
+                    onChat = { onOpenChat(peer) },
                     onWatchBaby = { onConnectBabyFeed(peer) },
                     onSave = { onSaveDevice(peer, null) },
                     onRename = null,
@@ -241,6 +277,16 @@ fun IntercomScreen(
                 )
             }
         }
+    }
+
+    if (showGroupCallDialog) {
+        StartGroupCallDialog(
+            peers = peers,
+            onStartGroupCall = { chosen, isVideo, title ->
+                onStartGroupCall(chosen, isVideo, null, title)
+            },
+            onDismiss = { showGroupCallDialog = false }
+        )
     }
 
     if (showWebLinkDialog) {
@@ -645,6 +691,7 @@ private fun PeerDeviceCard(
     peer: PeerDevice,
     onVideoCall: () -> Unit,
     onAudioCall: () -> Unit,
+    onChat: () -> Unit,
     onWatchBaby: () -> Unit,
     onSave: (() -> Unit)?,
     onRename: (() -> Unit)?,
@@ -789,6 +836,12 @@ private fun PeerDeviceCard(
                         Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(strings.audioBtn)
+                    }
+                    FilledTonalIconButton(
+                        onClick = onChat,
+                        modifier = Modifier.testTag("peer_chat_button_${peer.deviceId}")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = strings.tabChats)
                     }
                 }
 

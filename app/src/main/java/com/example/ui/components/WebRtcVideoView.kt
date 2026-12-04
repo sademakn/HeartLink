@@ -23,6 +23,7 @@ fun WebRtcVideoView(
     eglBase: EglBase,
     modifier: Modifier = Modifier,
     mirror: Boolean = false,
+    fitInside: Boolean = false,
     placeholderText: String = "Waiting for video..."
 ) {
     val context = LocalContext.current
@@ -35,12 +36,19 @@ fun WebRtcVideoView(
                     override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {}
                 }
             )
-            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+            setScalingType(
+                if (fitInside) RendererCommon.ScalingType.SCALE_ASPECT_FIT
+                else RendererCommon.ScalingType.SCALE_ASPECT_FILL
+            )
         }
     }
 
-    DisposableEffect(renderer, mirror) {
+    DisposableEffect(renderer, mirror, fitInside) {
         renderer.setMirror(mirror)
+        renderer.setScalingType(
+            if (fitInside) RendererCommon.ScalingType.SCALE_ASPECT_FIT
+            else RendererCommon.ScalingType.SCALE_ASPECT_FILL
+        )
         onDispose { }
     }
 

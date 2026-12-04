@@ -35,8 +35,11 @@ class IntercomForegroundService : Service() {
         const val NOTIF_ID_ALARM = 1003
 
         const val EXTRA_STATION_ARMED = "extra_station_armed"
+        const val EXTRA_SCREEN_SHARING = "extra_screen_sharing"
         const val ACTION_DISMISS_CALL = "com.example.action.DISMISS_CALL"
         const val ACTION_STOP_SERVICE = "com.example.action.STOP_SERVICE"
+        const val ACTION_START_SCREEN_SHARE = "com.example.action.START_SCREEN_SHARE"
+        const val ACTION_STOP_SCREEN_SHARE = "com.example.action.STOP_SCREEN_SHARE"
 
         fun startOrUpdate(context: Context, isStationArmed: Boolean) {
             val intent = Intent(context, IntercomForegroundService::class.java).apply {
@@ -46,6 +49,44 @@ class IntercomForegroundService : Service() {
                 ContextCompat.startForegroundService(context, intent)
             } else {
                 context.startService(intent)
+            }
+        }
+
+        @Volatile
+        private var screenShareReadyDeferred: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+        fun setScreenSharingForeground(context: Context, active: Boolean) {
+            if (active && screenShareReadyDeferred == null) {
+                screenShareReadyDeferred = kotlinx.coroutines.CompletableDeferred()
+            } else if (!active) {
+                screenShareReadyDeferred?.cancel()
+                screenShareReadyDeferred = null
+            }
+            val intent = Intent(context, IntercomForegroundService::class.java).apply {
+                action = if (active) ACTION_START_SCREEN_SHARE else ACTION_STOP_SCREEN_SHARE
+                putExtra(EXTRA_SCREEN_SHARING, active)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(context, intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        suspend fun awaitScreenShareForegroundReady(context: Context) {
+            val deferred = kotlinx.coroutines.CompletableDeferred<Unit>()
+            screenShareReadyDeferred = deferred
+            val intent = Intent(context, IntercomForegroundService::class.java).apply {
+                action = ACTION_START_SCREEN_SHARE
+                putExtra(EXTRA_SCREEN_SHARING, true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(context, intent)
+            } else {
+                context.startService(intent)
+            }
+            kotlinx.coroutines.withTimeoutOrNull(1800L) {
+                deferred.await()
             }
         }
 
@@ -200,6 +241,7 @@ class IntercomForegroundService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var isScreenSharingActive: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -210,6 +252,7 @@ class IntercomForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_SERVICE) {
+            isScreenSharingActive = false
             (application as? HearthLinkApp)?.coordinator?.shutdownApp(stopServiceToo = false)
             NotificationManagerCompat.from(this).cancel(NOTIF_ID_ALARM)
             updateWakeLock(false)
@@ -223,9 +266,21 @@ class IntercomForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        val isStationArmed = intent?.getBooleanExtra(EXTRA_STATION_ARMED, false)
-            ?: (application as? HearthLinkApp)?.coordinator?.isBabyStationArmed?.value
-            ?: false
+        when (intent?.action) {
+            ACTION_START_SCREEN_SHARE -> isScreenSharingActive = true
+            ACTION_STOP_SCREEN_SHARE -> isScreenSharingActive = false
+            else -> {
+                if (intent?.hasExtra(EXTRA_SCREEN_SHARING) == true) {
+                    isScreenSharingActive = intent.getBooleanExtra(EXTRA_SCREEN_SHARING, false)
+                }
+            }
+        }
+
+        val isStationArmed = if (intent?.hasExtra(EXTRA_STATION_ARMED) == true) {
+            intent.getBooleanExtra(EXTRA_STATION_ARMED, false)
+        } else {
+            (application as? HearthLinkApp)?.coordinator?.isBabyStationArmed?.value ?: false
+        }
 
         val openAppIntent = Intent(this, MainActivity::class.java)
         val openPi = PendingIntent.getActivity(
@@ -245,10 +300,10 @@ class IntercomForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val statusText = if (isStationArmed) {
-            "Baby Station Armed • Cry & Motion detection active"
-        } else {
-            "Ready for LAN intercom & baby monitor alerts"
+        val statusText = when {
+            isScreenSharingActive -> "Screen Sharing Active on Home Wi-Fi"
+            isStationArmed -> "Baby Station Armed • Cry & Motion detection active"
+            else -> "Ready for LAN intercom, group calls & chats"
         }
 
         val notification = NotificationCompat.Builder(this, CHANNEL_SERVICE)
@@ -264,13 +319,20 @@ class IntercomForegroundService : Service() {
             )
             .build()
 
-        startForegroundCompat(notification, isStationArmed)
+        startForegroundCompat(notification, isStationArmed, isScreenSharingActive)
+        if (isScreenSharingActive) {
+            screenShareReadyDeferred?.complete(Unit)
+        }
         updateWakeLock(isStationArmed)
 
         return START_STICKY
     }
 
-    private fun startForegroundCompat(notification: Notification, isStationArmed: Boolean) {
+    private fun startForegroundCompat(
+        notification: Notification,
+        isStationArmed: Boolean,
+        isScreenSharing: Boolean
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
@@ -284,6 +346,9 @@ class IntercomForegroundService : Service() {
                     PackageManager.PERMISSION_GRANTED
                 if (hasCam) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
                 if (hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isScreenSharing) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             }
             if (fgsType != 0) {
                 startForeground(NOTIF_ID_SERVICE, notification, fgsType)

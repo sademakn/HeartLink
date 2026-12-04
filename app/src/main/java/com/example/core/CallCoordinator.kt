@@ -13,13 +13,18 @@ import android.util.Log
 import com.example.babymonitor.CryDetectorEngine
 import com.example.babymonitor.MotionDetectorAnalyzer
 import com.example.babymonitor.SoothingAudioEngine
+import com.example.core.model.ActiveLanCallRoom
 import com.example.core.model.AlertEventEntity
 import com.example.core.model.AlertType
 import com.example.core.model.AppLanguage
 import com.example.core.model.AppThemeMode
 import com.example.core.model.BandwidthMode
+import com.example.core.model.CallLogEntity
+import com.example.core.model.CallReactionUi
 import com.example.core.model.CallState
 import com.example.core.model.DeviceRole
+import com.example.core.model.GroupParticipantUi
+import com.example.core.model.InCallChatBubble
 import com.example.core.model.LullabyMode
 import com.example.core.model.PeerDevice
 import com.example.core.model.SignalingMessage
@@ -27,6 +32,7 @@ import com.example.core.model.SignalingType
 import com.example.core.model.VideoFilterMode
 import com.example.data.local.BabyMonitorConfig
 import com.example.data.local.DeviceIdentity
+import com.example.data.repository.ChatRepository
 import com.example.data.repository.IntercomRepository
 import com.example.network.discovery.NetworkUtils
 import com.example.network.signaling.SignalingEngine
@@ -35,9 +41,11 @@ import com.example.network.tv.TvCastServer
 import com.example.network.tv.TvSignalingPacket
 import com.example.network.tv.WebPortalPacket
 import com.example.service.IntercomForegroundService
+import com.example.webrtc.GroupWebRtcManager
 import com.example.webrtc.LanWebRtcManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,7 +63,9 @@ import java.util.UUID
 class CallCoordinator(
     private val context: Context,
     val repository: IntercomRepository,
+    val chatRepository: ChatRepository,
     val webRtcManager: LanWebRtcManager,
+    val groupWebRtcManager: GroupWebRtcManager,
     val tvCastServer: TvCastServer,
     val cryDetector: CryDetectorEngine
 ) {
@@ -100,13 +110,30 @@ class CallCoordinator(
     private val _exitRequested = MutableStateFlow(false)
     val exitRequested: StateFlow<Boolean> = _exitRequested.asStateFlow()
 
+    private val _activeLanGroupCalls = MutableStateFlow<List<ActiveLanCallRoom>>(emptyList())
+    val activeLanGroupCalls: StateFlow<List<ActiveLanCallRoom>> = _activeLanGroupCalls.asStateFlow()
+
+    private val _callReactions = MutableStateFlow<List<CallReactionUi>>(emptyList())
+    val callReactions: StateFlow<List<CallReactionUi>> = _callReactions.asStateFlow()
+
+    private val _inCallChatMessages = MutableStateFlow<List<InCallChatBubble>>(emptyList())
+    val inCallChatMessages: StateFlow<List<InCallChatBubble>> = _inCallChatMessages.asStateFlow()
+
     private var activePeerIp: String = ""
     private var activePeerPort: Int = SignalingEngine.SIGNALING_PORT
     private var activeCallId: String = ""
+    private var activeCallDirection: String = "OUTGOING"
     private var activeRingtone: Ringtone? = null
     private var incomingIsWebGuest: Boolean = false
     private var isWebGuestSession: Boolean = false
     private var isWebBabySession: Boolean = false
+    private var incomingIsGroupInvite: Boolean = false
+    private var incomingGroupId: String? = null
+    private var incomingGroupName: String? = null
+    private var incomingGroupHostIp: String = ""
+    private var incomingGroupHostPort: Int = SignalingEngine.SIGNALING_PORT
+    private var incomingGroupEndpoints: List<GroupParticipantUi> = emptyList()
+    private var groupAnnounceJob: Job? = null
 
     val soothingAudio = SoothingAudioEngine()
 
@@ -124,6 +151,7 @@ class CallCoordinator(
         observeWebPortal()
         observeBabyConfig()
         observeBabyTelemetryBroadcast()
+        observeLanRoomExpiry()
         syncSubscriptionsOnDiscovery()
     }
 
@@ -163,6 +191,8 @@ class CallCoordinator(
 
     fun shutdownApp(stopServiceToo: Boolean = true) {
         isLanStackRunning = false
+        groupAnnounceJob?.cancel()
+        groupAnnounceJob = null
         stopRingtone()
         _isBabyStationArmed.value = false
         _isBlackoutMode.value = false
@@ -171,15 +201,19 @@ class CallCoordinator(
         soothingAudio.stop()
         motionAnalyzer.reset()
         stopTvCast()
-        tvCastServer.stop()
         webRtcManager.stopSession()
+        groupWebRtcManager.stopAll()
+        tvCastServer.stop()
         _callState.value = CallState.Idle
         _parentTalkingToStation.value = false
+        _callReactions.value = emptyList()
+        _inCallChatMessages.value = emptyList()
         activePeerIp = ""
         activeCallId = ""
         incomingIsWebGuest = false
         isWebGuestSession = false
         isWebBabySession = false
+        incomingIsGroupInvite = false
 
         repository.nsdDiscovery.stop()
         repository.signalingEngine.stopServer()
@@ -236,12 +270,22 @@ class CallCoordinator(
         }
     }
 
+    fun setChatRetentionDays(days: Int) {
+        scope.launch {
+            repository.preferences.setChatRetentionDays(days)
+            chatRepository.runRetentionAndCapMaintenance()
+        }
+    }
+
     fun startCall(peer: PeerDevice, isVideo: Boolean, isBabyFeed: Boolean = false) {
         if (_callState.value !is CallState.Idle && _callState.value !is CallState.Ended) return
         val callId = UUID.randomUUID().toString()
         activeCallId = callId
         activePeerIp = peer.ipAddress
         activePeerPort = peer.port
+        activeCallDirection = "OUTGOING"
+        _callReactions.value = emptyList()
+        _inCallChatMessages.value = emptyList()
 
         _callState.value = CallState.OutgoingRinging(callId, peer, isVideo, isBabyFeed)
 
@@ -257,6 +301,7 @@ class CallCoordinator(
                     senderId = id.uuid,
                     senderName = id.nickname,
                     senderIp = myIp,
+                    senderPort = repository.signalingEngine.activePort.value,
                     senderRole = id.role.name,
                     callId = callId,
                     isVideo = isVideo,
@@ -264,6 +309,14 @@ class CallCoordinator(
                 )
             )
             if (!sent) {
+                recordCallLog(
+                    title = peer.nickname,
+                    peerIds = listOf(peer.deviceId),
+                    isGroup = false,
+                    isVideo = isVideo,
+                    direction = "OUTGOING",
+                    durationSec = 0L
+                )
                 _callState.value = CallState.Ended("Device unreachable at ${peer.ipAddress}:${peer.port}")
                 delay(1800)
                 if (_callState.value is CallState.Ended) _callState.value = CallState.Idle
@@ -271,10 +324,356 @@ class CallCoordinator(
         }
     }
 
+    fun startGroupCall(
+        invitedPeers: List<PeerDevice>,
+        isVideo: Boolean,
+        groupId: String? = null,
+        groupName: String? = null
+    ) {
+        if (_callState.value !is CallState.Idle && _callState.value !is CallState.Ended) return
+        val id = identity.value
+        val callId = "grpcall-${UUID.randomUUID()}"
+        val resolvedTitle = groupName?.takeIf { it.isNotBlank() }
+            ?: if (invitedPeers.size == 1) {
+                "${invitedPeers.first().nickname} + Group"
+            } else {
+                invitedPeers.take(3).joinToString(", ") { it.nickname }.ifBlank { "Family Group Call" }
+            }
+
+        val uniquePeers = invitedPeers.filter { it.deviceId != id.uuid }.distinctBy { it.deviceId }
+        val participants = uniquePeers.map {
+            GroupParticipantUi(
+                peerId = it.deviceId,
+                name = it.nickname,
+                ipAddress = it.ipAddress,
+                port = it.port,
+                isConnected = false,
+                isMicMuted = false,
+                isCameraEnabled = isVideo
+            )
+        }
+
+        activeCallId = callId
+        activeCallDirection = "OUTGOING"
+        _callReactions.value = emptyList()
+        _inCallChatMessages.value = emptyList()
+
+        groupWebRtcManager.startGroupSession(
+            callbacks = createGroupWebRtcCallbacks(callId),
+            isVideo = isVideo,
+            startMicMuted = false,
+            bandwidthMode = id.bandwidthMode,
+            preferSpeaker = true
+        )
+
+        val anchorPeer = uniquePeers.firstOrNull() ?: PeerDevice(
+            deviceId = groupId ?: callId,
+            nickname = resolvedTitle,
+            ipAddress = localIp.value,
+            port = repository.signalingEngine.activePort.value,
+            isOnline = true
+        )
+        _callState.value = CallState.Active(
+            callId = callId,
+            peer = anchorPeer,
+            isVideo = isVideo,
+            isBabyFeed = false,
+            startedAt = System.currentTimeMillis(),
+            isMicMuted = false,
+            isCameraEnabled = isVideo,
+            isSpeakerOn = true,
+            isUsingFrontCamera = true,
+            bandwidthMode = id.bandwidthMode,
+            isGroup = true,
+            groupId = groupId,
+            groupName = resolvedTitle,
+            participants = participants
+        )
+
+        scope.launch {
+            val ensuredId = repository.preferences.ensureDeviceIdentity()
+            val myIp = NetworkUtils.getLocalLanIpAddress()
+            _localIp.value = myIp
+            val endpoints = buildRosterEndpoints(ensuredId, myIp, participants)
+            val inviteMsg = SignalingMessage(
+                type = SignalingType.GROUP_CALL_INVITE,
+                senderId = ensuredId.uuid,
+                senderName = ensuredId.nickname,
+                senderIp = myIp,
+                senderPort = repository.signalingEngine.activePort.value,
+                callId = callId,
+                isVideo = isVideo,
+                groupId = groupId,
+                groupName = resolvedTitle,
+                memberEndpoints = endpoints
+            )
+            uniquePeers.filter { it.isOnline }.forEach { peer ->
+                repository.signalingEngine.sendMessage(peer.ipAddress, peer.port, inviteMsg)
+            }
+            startGroupRoomAnnouncer(callId)
+        }
+    }
+
+    fun joinLanGroupCall(room: ActiveLanCallRoom) {
+        if (_callState.value !is CallState.Idle && _callState.value !is CallState.Ended) return
+        val id = identity.value
+        val hostEndpoint = GroupParticipantUi(
+            peerId = room.hostId,
+            name = room.hostName,
+            ipAddress = room.hostIp,
+            port = room.hostPort,
+            isConnected = false,
+            isCameraEnabled = room.isVideo
+        )
+        activeCallId = room.callId
+        activeCallDirection = "INCOMING"
+        _callReactions.value = emptyList()
+        _inCallChatMessages.value = emptyList()
+
+        groupWebRtcManager.startGroupSession(
+            callbacks = createGroupWebRtcCallbacks(room.callId),
+            isVideo = room.isVideo,
+            startMicMuted = false,
+            bandwidthMode = id.bandwidthMode,
+            preferSpeaker = true
+        )
+
+        _callState.value = CallState.Active(
+            callId = room.callId,
+            peer = PeerDevice(room.hostId, room.title, room.hostIp, room.hostPort, isOnline = true),
+            isVideo = room.isVideo,
+            isBabyFeed = false,
+            startedAt = System.currentTimeMillis(),
+            isMicMuted = false,
+            isCameraEnabled = room.isVideo,
+            isSpeakerOn = true,
+            isUsingFrontCamera = true,
+            bandwidthMode = id.bandwidthMode,
+            isGroup = true,
+            groupId = room.groupId,
+            groupName = room.title,
+            participants = listOf(hostEndpoint)
+        )
+
+        scope.launch {
+            val ensuredId = repository.preferences.ensureDeviceIdentity()
+            val myIp = NetworkUtils.getLocalLanIpAddress()
+            repository.signalingEngine.sendMessage(
+                room.hostIp,
+                room.hostPort,
+                SignalingMessage(
+                    type = SignalingType.GROUP_CALL_JOIN,
+                    senderId = ensuredId.uuid,
+                    senderName = ensuredId.nickname,
+                    senderIp = myIp,
+                    senderPort = repository.signalingEngine.activePort.value,
+                    callId = room.callId,
+                    isVideo = room.isVideo,
+                    groupId = room.groupId,
+                    groupName = room.title
+                )
+            )
+            startGroupRoomAnnouncer(room.callId)
+        }
+    }
+
+    fun invitePeerToActiveCall(newPeer: PeerDevice) {
+        val active = _callState.value as? CallState.Active ?: return
+        val id = identity.value
+        if (newPeer.deviceId == id.uuid) return
+
+        if (active.isGroup) {
+            if (active.participants.any { it.peerId == newPeer.deviceId }) return
+            val added = GroupParticipantUi(
+                peerId = newPeer.deviceId,
+                name = newPeer.nickname,
+                ipAddress = newPeer.ipAddress,
+                port = newPeer.port,
+                isConnected = false,
+                isCameraEnabled = active.isVideo
+            )
+            val updatedList = active.participants + added
+            _callState.value = active.copy(participants = updatedList)
+            scope.launch {
+                val myIp = NetworkUtils.getLocalLanIpAddress()
+                val endpoints = buildRosterEndpoints(id, myIp, updatedList)
+                repository.signalingEngine.sendMessage(
+                    newPeer.ipAddress,
+                    newPeer.port,
+                    SignalingMessage(
+                        type = SignalingType.GROUP_CALL_INVITE,
+                        senderId = id.uuid,
+                        senderName = id.nickname,
+                        senderIp = myIp,
+                        senderPort = repository.signalingEngine.activePort.value,
+                        callId = active.callId,
+                        isVideo = active.isVideo,
+                        groupId = active.groupId,
+                        groupName = active.groupName ?: active.peer.nickname,
+                        memberEndpoints = endpoints
+                    )
+                )
+            }
+            return
+        }
+
+        // Upgrade active 1:1 call seamlessly to a multi-peer Group Call!
+        val currentPeer = active.peer
+        val existingParticipant = GroupParticipantUi(
+            peerId = currentPeer.deviceId,
+            name = currentPeer.nickname,
+            ipAddress = currentPeer.ipAddress,
+            port = currentPeer.port,
+            isConnected = false,
+            isCameraEnabled = active.isVideo
+        )
+        val addedParticipant = GroupParticipantUi(
+            peerId = newPeer.deviceId,
+            name = newPeer.nickname,
+            ipAddress = newPeer.ipAddress,
+            port = newPeer.port,
+            isConnected = false,
+            isCameraEnabled = active.isVideo
+        )
+        val newGroupCallId = "grpcall-${UUID.randomUUID()}"
+        val title = "${currentPeer.nickname}, ${newPeer.nickname}"
+
+        webRtcManager.stopSession()
+        if (active.isScreenSharing) {
+            IntercomForegroundService.setScreenSharingForeground(context, false)
+        }
+
+        activeCallId = newGroupCallId
+        groupWebRtcManager.startGroupSession(
+            callbacks = createGroupWebRtcCallbacks(newGroupCallId),
+            isVideo = active.isVideo,
+            startMicMuted = active.isMicMuted,
+            bandwidthMode = active.bandwidthMode,
+            preferSpeaker = active.isSpeakerOn
+        )
+        val list = listOf(existingParticipant, addedParticipant)
+        _callState.value = active.copy(
+            callId = newGroupCallId,
+            isScreenSharing = false,
+            isGroup = true,
+            groupName = title,
+            participants = list
+        )
+
+        scope.launch {
+            val myIp = NetworkUtils.getLocalLanIpAddress()
+            val endpoints = buildRosterEndpoints(id, myIp, list)
+            repository.signalingEngine.sendMessage(
+                currentPeer.ipAddress,
+                currentPeer.port,
+                SignalingMessage(
+                    type = SignalingType.CALL_UPGRADE_TO_GROUP,
+                    senderId = id.uuid,
+                    senderName = id.nickname,
+                    senderIp = myIp,
+                    senderPort = repository.signalingEngine.activePort.value,
+                    callId = newGroupCallId,
+                    isVideo = active.isVideo,
+                    groupName = title,
+                    memberEndpoints = endpoints
+                )
+            )
+            repository.signalingEngine.sendMessage(
+                newPeer.ipAddress,
+                newPeer.port,
+                SignalingMessage(
+                    type = SignalingType.GROUP_CALL_INVITE,
+                    senderId = id.uuid,
+                    senderName = id.nickname,
+                    senderIp = myIp,
+                    senderPort = repository.signalingEngine.activePort.value,
+                    callId = newGroupCallId,
+                    isVideo = active.isVideo,
+                    groupName = title,
+                    memberEndpoints = endpoints
+                )
+            )
+            syncGroupMeshWithRoster(newGroupCallId, list)
+            startGroupRoomAnnouncer(newGroupCallId)
+        }
+    }
+
     fun acceptIncomingCall() {
         val incoming = _callState.value as? CallState.IncomingRinging ?: return
         stopRingtone()
         IntercomForegroundService.dismissIncomingNotifications(context)
+
+        if (incoming.isGroup || incomingIsGroupInvite) {
+            val id = identity.value
+            val hostParticipant = GroupParticipantUi(
+                peerId = incoming.peerId,
+                name = incoming.peerName,
+                ipAddress = incoming.peerIp,
+                port = incoming.peerPort,
+                isConnected = false,
+                isCameraEnabled = incoming.isVideo
+            )
+            val initialParticipants = (incomingGroupEndpoints + hostParticipant)
+                .filter { it.peerId != id.uuid }
+                .distinctBy { it.peerId }
+
+            activeCallId = incoming.callId
+            activeCallDirection = "INCOMING"
+            incomingIsGroupInvite = false
+
+            groupWebRtcManager.startGroupSession(
+                callbacks = createGroupWebRtcCallbacks(incoming.callId),
+                isVideo = incoming.isVideo,
+                startMicMuted = false,
+                bandwidthMode = id.bandwidthMode,
+                preferSpeaker = true
+            )
+
+            _callState.value = CallState.Active(
+                callId = incoming.callId,
+                peer = PeerDevice(
+                    deviceId = incoming.peerId,
+                    nickname = incoming.groupName ?: incoming.peerName,
+                    ipAddress = incoming.peerIp,
+                    port = incoming.peerPort,
+                    isOnline = true
+                ),
+                isVideo = incoming.isVideo,
+                isBabyFeed = false,
+                startedAt = System.currentTimeMillis(),
+                isMicMuted = false,
+                isCameraEnabled = incoming.isVideo,
+                isSpeakerOn = true,
+                isUsingFrontCamera = true,
+                bandwidthMode = id.bandwidthMode,
+                isGroup = true,
+                groupId = incoming.groupId,
+                groupName = incoming.groupName ?: incoming.peerName,
+                participants = initialParticipants
+            )
+
+            scope.launch {
+                val myIp = NetworkUtils.getLocalLanIpAddress()
+                repository.signalingEngine.sendMessage(
+                    incomingGroupHostIp.ifBlank { incoming.peerIp },
+                    incomingGroupHostPort,
+                    SignalingMessage(
+                        type = SignalingType.GROUP_CALL_JOIN,
+                        senderId = id.uuid,
+                        senderName = id.nickname,
+                        senderIp = myIp,
+                        senderPort = repository.signalingEngine.activePort.value,
+                        callId = incoming.callId,
+                        isVideo = incoming.isVideo,
+                        groupId = incoming.groupId,
+                        groupName = incoming.groupName
+                    )
+                )
+                syncGroupMeshWithRoster(incoming.callId, initialParticipants)
+                startGroupRoomAnnouncer(incoming.callId)
+            }
+            return
+        }
 
         val peer = PeerDevice(
             deviceId = incoming.peerId,
@@ -290,6 +689,7 @@ class CallCoordinator(
         activeCallId = incoming.callId
         activePeerIp = incoming.peerIp
         activePeerPort = incoming.peerPort
+        activeCallDirection = "INCOMING"
 
         _callState.value = CallState.Connecting(incoming.callId, peer, incoming.isVideo, isBabyFeed = false)
 
@@ -316,6 +716,7 @@ class CallCoordinator(
                         senderId = currentIdentity.uuid,
                         senderName = currentIdentity.nickname,
                         senderIp = myIp,
+                        senderPort = repository.signalingEngine.activePort.value,
                         senderRole = currentIdentity.role.name,
                         callId = incoming.callId,
                         isVideo = incoming.isVideo
@@ -330,10 +731,20 @@ class CallCoordinator(
         stopRingtone()
         IntercomForegroundService.dismissIncomingNotifications(context)
         val isWeb = incomingIsWebGuest || incoming.peerId == "web-guest"
+        val isGroup = incoming.isGroup || incomingIsGroupInvite
         incomingIsWebGuest = false
+        incomingIsGroupInvite = false
+        recordCallLog(
+            title = incoming.groupName ?: incoming.peerName,
+            peerIds = listOf(incoming.peerId),
+            isGroup = isGroup,
+            isVideo = incoming.isVideo,
+            direction = "MISSED",
+            durationSec = 0L
+        )
         if (isWeb) {
             tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_REJECTED"))
-        } else {
+        } else if (!isGroup) {
             scope.launch {
                 val id = identity.value
                 repository.signalingEngine.sendMessage(
@@ -354,21 +765,62 @@ class CallCoordinator(
 
     fun endCall() {
         stopRingtone()
+        groupAnnounceJob?.cancel()
+        groupAnnounceJob = null
+
+        val currentState = _callState.value
+        val activeState = currentState as? CallState.Active
         val peerIp = activePeerIp
         val peerPort = activePeerPort
         val callId = activeCallId
         val wasWebSession = isWebGuestSession || isWebBabySession || incomingIsWebGuest
 
+        if (activeState != null) {
+            val dur = ((System.currentTimeMillis() - activeState.startedAt) / 1000L).coerceAtLeast(1L)
+            recordCallLog(
+                title = activeState.groupName ?: activeState.peer.nickname,
+                peerIds = if (activeState.isGroup) activeState.participants.map { it.peerId } else listOf(activeState.peer.deviceId),
+                isGroup = activeState.isGroup,
+                isVideo = activeState.isVideo,
+                direction = activeCallDirection,
+                durationSec = dur
+            )
+            if (activeState.isScreenSharing) {
+                IntercomForegroundService.setScreenSharingForeground(context, false)
+            }
+        }
+
         isWebGuestSession = false
         isWebBabySession = false
         incomingIsWebGuest = false
+        incomingIsGroupInvite = false
 
         stopTvCast()
         webRtcManager.stopSession()
+        groupWebRtcManager.stopAll()
         _callState.value = CallState.Idle
         _parentTalkingToStation.value = false
+        _callReactions.value = emptyList()
+        _inCallChatMessages.value = emptyList()
 
-        if (wasWebSession) {
+        if (activeState?.isGroup == true) {
+            val participants = activeState.participants
+            val cid = activeState.callId
+            scope.launch {
+                val id = identity.value
+                val leaveMsg = SignalingMessage(
+                    type = SignalingType.GROUP_CALL_LEAVE,
+                    senderId = id.uuid,
+                    senderName = id.nickname,
+                    senderIp = NetworkUtils.getLocalLanIpAddress(),
+                    senderPort = repository.signalingEngine.activePort.value,
+                    callId = cid
+                )
+                participants.forEach { p ->
+                    repository.signalingEngine.sendMessage(p.ipAddress, p.port, leaveMsg)
+                }
+            }
+        } else if (wasWebSession) {
             tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_HANGUP"))
         } else if (peerIp.isNotBlank() && callId.isNotBlank()) {
             scope.launch {
@@ -398,8 +850,14 @@ class CallCoordinator(
     fun toggleMicMute() {
         val active = _callState.value as? CallState.Active ?: return
         val nextMuted = !active.isMicMuted
-        webRtcManager.setMicMuted(nextMuted)
-        _callState.value = active.copy(isMicMuted = nextMuted, isTalkLocked = !nextMuted && active.isBabyFeed)
+        if (active.isGroup) {
+            groupWebRtcManager.setMicMuted(nextMuted)
+        } else {
+            webRtcManager.setMicMuted(nextMuted)
+        }
+        val updated = active.copy(isMicMuted = nextMuted, isTalkLocked = !nextMuted && active.isBabyFeed)
+        _callState.value = updated
+        broadcastLocalCallParticipantState(updated)
     }
 
     fun setPushToTalkHolding(holding: Boolean) {
@@ -443,15 +901,27 @@ class CallCoordinator(
     fun toggleCamera() {
         val active = _callState.value as? CallState.Active ?: return
         val next = !active.isCameraEnabled
-        webRtcManager.setCameraEnabled(next)
-        _callState.value = active.copy(isCameraEnabled = next)
+        if (active.isGroup) {
+            groupWebRtcManager.setCameraEnabled(next)
+        } else {
+            webRtcManager.setCameraEnabled(next)
+        }
+        val updated = active.copy(isCameraEnabled = next)
+        _callState.value = updated
+        broadcastLocalCallParticipantState(updated)
     }
 
     fun switchCamera() {
         val active = _callState.value as? CallState.Active ?: return
-        webRtcManager.switchCamera { isFront ->
-            _callState.update {
-                (it as? CallState.Active)?.copy(isUsingFrontCamera = isFront) ?: it
+        if (active.isGroup) {
+            groupWebRtcManager.switchCamera { isFront ->
+                _callState.update { (it as? CallState.Active)?.copy(isUsingFrontCamera = isFront) ?: it }
+            }
+        } else {
+            webRtcManager.switchCamera { isFront ->
+                _callState.update {
+                    (it as? CallState.Active)?.copy(isUsingFrontCamera = isFront) ?: it
+                }
             }
         }
     }
@@ -459,13 +929,111 @@ class CallCoordinator(
     fun toggleSpeakerphone() {
         val active = _callState.value as? CallState.Active ?: return
         val next = !active.isSpeakerOn
-        webRtcManager.setSpeakerphoneOn(next)
+        if (active.isGroup) {
+            groupWebRtcManager.setSpeakerphoneOn(next)
+        } else {
+            webRtcManager.setSpeakerphoneOn(next)
+        }
         _callState.value = active.copy(isSpeakerOn = next)
+    }
+
+    fun startScreenShare(permissionData: Intent) {
+        val active = _callState.value as? CallState.Active ?: return
+        scope.launch {
+            IntercomForegroundService.awaitScreenShareForegroundReady(context)
+            val currentActive = _callState.value as? CallState.Active ?: return@launch
+            if (currentActive.callId != active.callId) {
+                IntercomForegroundService.setScreenSharingForeground(context, false)
+                return@launch
+            }
+            val started = if (currentActive.isGroup) {
+                groupWebRtcManager.startScreenShare(permissionData) {
+                    scope.launch { stopScreenShare() }
+                }
+            } else {
+                webRtcManager.startScreenShare(permissionData) {
+                    scope.launch { stopScreenShare() }
+                }
+            }
+            if (started) {
+                val updated = (_callState.value as? CallState.Active)?.copy(isScreenSharing = true) ?: return@launch
+                _callState.value = updated
+                broadcastLocalCallParticipantState(updated)
+            } else {
+                IntercomForegroundService.setScreenSharingForeground(context, false)
+            }
+        }
+    }
+
+    fun stopScreenShare() {
+        val active = _callState.value as? CallState.Active
+        val restoreCam = active?.let { it.isVideo && it.isCameraEnabled } ?: false
+        if (active?.isGroup == true) {
+            groupWebRtcManager.stopScreenShare(restoreCamera = restoreCam)
+        } else {
+            webRtcManager.stopScreenShare(restoreCamera = restoreCam)
+        }
+        IntercomForegroundService.setScreenSharingForeground(context, false)
+        if (active != null && active.isScreenSharing) {
+            val updated = active.copy(isScreenSharing = false)
+            _callState.value = updated
+            broadcastLocalCallParticipantState(updated)
+        }
+    }
+
+    fun toggleRaiseHand() {
+        val active = _callState.value as? CallState.Active ?: return
+        val updated = active.copy(isHandRaised = !active.isHandRaised)
+        _callState.value = updated
+        broadcastLocalCallParticipantState(updated)
+    }
+
+    fun sendCallReaction(emoji: String) {
+        val active = _callState.value as? CallState.Active ?: return
+        val id = identity.value
+        appendCallReaction(id.nickname, emoji)
+        scope.launch {
+            val msg = SignalingMessage(
+                type = SignalingType.CALL_REACTION,
+                senderId = id.uuid,
+                senderName = id.nickname,
+                senderIp = NetworkUtils.getLocalLanIpAddress(),
+                callId = active.callId,
+                reactionEmoji = emoji
+            )
+            sendToActiveCallPeers(active, msg)
+        }
+    }
+
+    fun sendInCallChat(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val active = _callState.value as? CallState.Active ?: return
+        val id = identity.value
+        _inCallChatMessages.update {
+            (it + InCallChatBubble(UUID.randomUUID().toString(), id.nickname, clean, isMine = true)).takeLast(40)
+        }
+        scope.launch {
+            val msg = SignalingMessage(
+                type = SignalingType.CALL_IN_CALL_CHAT,
+                senderId = id.uuid,
+                senderName = id.nickname,
+                senderIp = NetworkUtils.getLocalLanIpAddress(),
+                callId = active.callId,
+                chatText = clean
+            )
+            sendToActiveCallPeers(active, msg)
+        }
     }
 
     fun setBandwidthMode(mode: BandwidthMode) {
         scope.launch { repository.preferences.setBandwidthMode(mode) }
-        webRtcManager.applyBandwidthParameters(mode)
+        val active = _callState.value as? CallState.Active
+        if (active?.isGroup == true) {
+            groupWebRtcManager.applyBandwidthMode(mode)
+        } else {
+            webRtcManager.applyBandwidthParameters(mode)
+        }
         _callState.update {
             (it as? CallState.Active)?.copy(bandwidthMode = mode) ?: it
         }
@@ -473,6 +1041,7 @@ class CallCoordinator(
 
     fun setVideoFilterMode(mode: VideoFilterMode) {
         webRtcManager.setVideoFilterMode(mode)
+        groupWebRtcManager.setVideoFilterMode(mode)
     }
 
     fun captureRemoteSnapshot(onResult: (Boolean, String?) -> Unit) {
@@ -921,6 +1490,59 @@ class CallCoordinator(
                             }
                         }
                     }
+
+                    // Group Video/Voice Call & In-Call Interactions
+                    SignalingType.GROUP_CALL_INVITE -> handleIncomingGroupInvite(msg, peerIp, peerPort)
+                    SignalingType.GROUP_CALL_JOIN -> handleGroupCallJoin(msg, peerIp, peerPort)
+                    SignalingType.GROUP_CALL_ROSTER -> handleGroupCallRoster(msg)
+                    SignalingType.GROUP_CALL_SDP_OFFER -> {
+                        if (msg.callId == activeCallId) {
+                            msg.sdp?.let { groupWebRtcManager.handleOfferFromPeer(msg.senderId, it) }
+                        }
+                    }
+                    SignalingType.GROUP_CALL_SDP_ANSWER -> {
+                        if (msg.callId == activeCallId) {
+                            msg.sdp?.let { groupWebRtcManager.handleAnswerFromPeer(msg.senderId, it) }
+                        }
+                    }
+                    SignalingType.GROUP_CALL_ICE -> {
+                        if (msg.callId == activeCallId) {
+                            val cand = msg.candidate ?: return@collect
+                            groupWebRtcManager.addIceFromPeer(msg.senderId, msg.sdpMid, msg.sdpMLineIndex ?: 0, cand)
+                        }
+                    }
+                    SignalingType.GROUP_CALL_STATE, SignalingType.CALL_STATE_SYNC -> {
+                        handleRemoteCallStateSync(msg)
+                    }
+                    SignalingType.GROUP_CALL_LEAVE -> handleGroupParticipantLeave(msg)
+                    SignalingType.GROUP_CALL_ANNOUNCE -> handleGroupCallAnnounce(msg, peerIp, peerPort)
+                    SignalingType.CALL_UPGRADE_TO_GROUP -> handleCallUpgradeToGroup(msg, peerIp, peerPort)
+                    SignalingType.CALL_REACTION -> {
+                        if (msg.callId == activeCallId && !msg.reactionEmoji.isNullOrBlank()) {
+                            appendCallReaction(msg.senderName, msg.reactionEmoji)
+                        }
+                    }
+                    SignalingType.CALL_IN_CALL_CHAT -> {
+                        if (msg.callId == activeCallId && !msg.chatText.isNullOrBlank()) {
+                            _inCallChatMessages.update {
+                                (it + InCallChatBubble(
+                                    id = msg.messageId ?: UUID.randomUUID().toString(),
+                                    senderName = msg.senderName,
+                                    text = msg.chatText,
+                                    isMine = false,
+                                    timestamp = msg.timestamp
+                                )).takeLast(40)
+                            }
+                        }
+                    }
+
+                    // Direct & Group LAN Chat
+                    SignalingType.CHAT_MESSAGE,
+                    SignalingType.CHAT_GROUP_SYNC,
+                    SignalingType.CHAT_REACTION,
+                    SignalingType.CHAT_MEDIA_REMOVED -> {
+                        chatRepository.handleIncomingSignaling(msg, peerIp, peerPort)
+                    }
                 }
             }
         }
@@ -1188,6 +1810,432 @@ class CallCoordinator(
             override fun onTvIceCandidate(packet: TvSignalingPacket) {
                 tvCastServer.sendToTv(packet)
             }
+        }
+    }
+
+    private fun handleIncomingGroupInvite(msg: SignalingMessage, peerIp: String, peerPort: Int) {
+        val callId = msg.callId ?: return
+        if (_callState.value !is CallState.Idle && _callState.value !is CallState.Ended) return
+        val myId = identity.value.uuid
+        val endpoints = parseRosterEndpoints(msg.memberEndpoints).filter { it.peerId != myId }
+        incomingIsGroupInvite = true
+        incomingGroupId = msg.groupId
+        incomingGroupName = msg.groupName ?: "${msg.senderName}'s Group Call"
+        incomingGroupHostIp = peerIp
+        incomingGroupHostPort = peerPort
+        incomingGroupEndpoints = endpoints
+
+        _callState.value = CallState.IncomingRinging(
+            callId = callId,
+            peerId = msg.senderId,
+            peerName = msg.senderName,
+            peerIp = peerIp,
+            peerPort = peerPort,
+            isVideo = msg.isVideo,
+            isGroup = true,
+            groupId = msg.groupId,
+            groupName = incomingGroupName,
+            participantCount = (endpoints.size + 1).coerceAtLeast(2)
+        )
+
+        if (identity.value.tvModeEnabled) {
+            acceptIncomingCall()
+            return
+        }
+
+        playIncomingRingtone()
+        IntercomForegroundService.showIncomingCallNotification(
+            context = context,
+            callId = callId,
+            callerName = incomingGroupName ?: msg.senderName,
+            callerIp = peerIp,
+            isVideo = msg.isVideo
+        )
+    }
+
+    private fun handleGroupCallJoin(msg: SignalingMessage, peerIp: String, peerPort: Int) {
+        val active = _callState.value as? CallState.Active ?: return
+        if (!active.isGroup || active.callId != msg.callId) return
+        val id = identity.value
+        if (msg.senderId == id.uuid) return
+
+        val joiner = GroupParticipantUi(
+            peerId = msg.senderId,
+            name = msg.senderName,
+            ipAddress = peerIp,
+            port = peerPort,
+            isConnected = false,
+            isCameraEnabled = msg.isVideo
+        )
+        val merged = (active.participants.filter { it.peerId != joiner.peerId } + joiner)
+        _callState.value = active.copy(participants = merged)
+
+        scope.launch {
+            val myIp = NetworkUtils.getLocalLanIpAddress()
+            val endpoints = buildRosterEndpoints(id, myIp, merged)
+            val rosterMsg = SignalingMessage(
+                type = SignalingType.GROUP_CALL_ROSTER,
+                senderId = id.uuid,
+                senderName = id.nickname,
+                senderIp = myIp,
+                senderPort = repository.signalingEngine.activePort.value,
+                callId = active.callId,
+                isVideo = active.isVideo,
+                groupId = active.groupId,
+                groupName = active.groupName,
+                memberEndpoints = endpoints
+            )
+            merged.forEach { p ->
+                repository.signalingEngine.sendMessage(p.ipAddress, p.port, rosterMsg)
+            }
+            syncGroupMeshWithRoster(active.callId, merged)
+        }
+    }
+
+    private fun handleGroupCallRoster(msg: SignalingMessage) {
+        val active = _callState.value as? CallState.Active ?: return
+        if (!active.isGroup || active.callId != msg.callId) return
+        val myId = identity.value.uuid
+        val fromRoster = parseRosterEndpoints(msg.memberEndpoints).filter { it.peerId != myId }
+        val connectedSet = groupWebRtcManager.connectedPeerIds.value
+        val existingById = active.participants.associateBy { it.peerId }
+        val merged = fromRoster.map { p ->
+            val prev = existingById[p.peerId]
+            p.copy(
+                isConnected = connectedSet.contains(p.peerId) || (prev?.isConnected == true),
+                isMicMuted = prev?.isMicMuted ?: false,
+                isCameraEnabled = prev?.isCameraEnabled ?: p.isCameraEnabled,
+                isScreenSharing = prev?.isScreenSharing ?: false,
+                isHandRaised = prev?.isHandRaised ?: false
+            )
+        }
+        _callState.value = active.copy(participants = merged)
+        syncGroupMeshWithRoster(active.callId, merged)
+    }
+
+    private fun handleGroupParticipantLeave(msg: SignalingMessage) {
+        val active = _callState.value as? CallState.Active ?: return
+        if (!active.isGroup || active.callId != msg.callId) return
+        groupWebRtcManager.removePeer(msg.senderId)
+        val remaining = active.participants.filter { it.peerId != msg.senderId }
+        _callState.value = active.copy(participants = remaining)
+    }
+
+    private fun handleGroupCallAnnounce(msg: SignalingMessage, peerIp: String, peerPort: Int) {
+        val cid = msg.callId ?: return
+        val myId = identity.value.uuid
+        if (msg.senderId == myId) return
+        val room = ActiveLanCallRoom(
+            callId = cid,
+            groupId = msg.groupId,
+            title = msg.groupName ?: "${msg.senderName}'s Call",
+            hostId = msg.senderId,
+            hostName = msg.senderName,
+            hostIp = peerIp,
+            hostPort = peerPort,
+            isVideo = msg.isVideo,
+            participantCount = (msg.memberEndpoints?.size ?: 1).coerceAtLeast(1),
+            lastSeenAt = System.currentTimeMillis()
+        )
+        _activeLanGroupCalls.update { current ->
+            (current.filter { it.callId != cid } + room).sortedByDescending { it.lastSeenAt }
+        }
+    }
+
+    private fun handleCallUpgradeToGroup(msg: SignalingMessage, peerIp: String, peerPort: Int) {
+        val current = _callState.value as? CallState.Active ?: return
+        if (current.isGroup) return
+        val newCallId = msg.callId ?: return
+        val id = identity.value
+        val wasScreen = current.isScreenSharing
+        webRtcManager.stopSession()
+        if (wasScreen) {
+            IntercomForegroundService.setScreenSharingForeground(context, false)
+        }
+        val others = parseRosterEndpoints(msg.memberEndpoints).filter { it.peerId != id.uuid }
+        activeCallId = newCallId
+        groupWebRtcManager.startGroupSession(
+            callbacks = createGroupWebRtcCallbacks(newCallId),
+            isVideo = current.isVideo,
+            startMicMuted = current.isMicMuted,
+            bandwidthMode = current.bandwidthMode,
+            preferSpeaker = current.isSpeakerOn
+        )
+        _callState.value = current.copy(
+            callId = newCallId,
+            isScreenSharing = false,
+            isGroup = true,
+            groupName = msg.groupName ?: current.peer.nickname,
+            participants = others
+        )
+        syncGroupMeshWithRoster(newCallId, others)
+        startGroupRoomAnnouncer(newCallId)
+    }
+
+    private fun handleRemoteCallStateSync(msg: SignalingMessage) {
+        val active = _callState.value as? CallState.Active ?: return
+        if (active.callId != msg.callId) return
+        if (active.isGroup) {
+            val updatedParticipants = active.participants.map { p ->
+                if (p.peerId == msg.senderId) {
+                    p.copy(
+                        isMicMuted = msg.isMicMuted ?: p.isMicMuted,
+                        isCameraEnabled = msg.isCameraEnabled ?: p.isCameraEnabled,
+                        isScreenSharing = msg.isScreenSharing ?: p.isScreenSharing,
+                        isHandRaised = msg.isHandRaised ?: p.isHandRaised
+                    )
+                } else {
+                    p
+                }
+            }
+            _callState.value = active.copy(
+                participants = updatedParticipants,
+                isRemoteScreenSharing = updatedParticipants.any { it.isScreenSharing }
+            )
+        } else {
+            _callState.value = active.copy(
+                isRemoteScreenSharing = msg.isScreenSharing ?: active.isRemoteScreenSharing
+            )
+        }
+    }
+
+    private fun syncGroupMeshWithRoster(callId: String, roster: List<GroupParticipantUi>) {
+        val myId = identity.value.uuid
+        if (myId.isBlank()) return
+        roster.forEach { remote ->
+            if (remote.peerId != myId && _callState.value.let { it is CallState.Active && it.callId == callId }) {
+                val shouldOffer = myId < remote.peerId
+                groupWebRtcManager.ensurePeerConnection(remote.peerId, createOffer = shouldOffer)
+            }
+        }
+    }
+
+    private fun createGroupWebRtcCallbacks(callId: String): GroupWebRtcManager.Callbacks {
+        return object : GroupWebRtcManager.Callbacks {
+            override fun onPeerOffer(peerId: String, sdp: String) {
+                val active = _callState.value as? CallState.Active ?: return
+                val target = active.participants.firstOrNull { it.peerId == peerId } ?: return
+                scope.launch {
+                    val id = identity.value
+                    repository.signalingEngine.sendMessage(
+                        target.ipAddress,
+                        target.port,
+                        SignalingMessage(
+                            type = SignalingType.GROUP_CALL_SDP_OFFER,
+                            senderId = id.uuid,
+                            senderName = id.nickname,
+                            senderIp = NetworkUtils.getLocalLanIpAddress(),
+                            senderPort = repository.signalingEngine.activePort.value,
+                            callId = callId,
+                            targetPeerId = peerId,
+                            sdp = sdp
+                        )
+                    )
+                }
+            }
+
+            override fun onPeerAnswer(peerId: String, sdp: String) {
+                val active = _callState.value as? CallState.Active ?: return
+                val target = active.participants.firstOrNull { it.peerId == peerId } ?: return
+                scope.launch {
+                    val id = identity.value
+                    repository.signalingEngine.sendMessage(
+                        target.ipAddress,
+                        target.port,
+                        SignalingMessage(
+                            type = SignalingType.GROUP_CALL_SDP_ANSWER,
+                            senderId = id.uuid,
+                            senderName = id.nickname,
+                            senderIp = NetworkUtils.getLocalLanIpAddress(),
+                            senderPort = repository.signalingEngine.activePort.value,
+                            callId = callId,
+                            targetPeerId = peerId,
+                            sdp = sdp
+                        )
+                    )
+                }
+            }
+
+            override fun onPeerIceCandidate(peerId: String, candidate: IceCandidate) {
+                val active = _callState.value as? CallState.Active ?: return
+                val target = active.participants.firstOrNull { it.peerId == peerId } ?: return
+                scope.launch {
+                    val id = identity.value
+                    repository.signalingEngine.sendMessage(
+                        target.ipAddress,
+                        target.port,
+                        SignalingMessage(
+                            type = SignalingType.GROUP_CALL_ICE,
+                            senderId = id.uuid,
+                            senderName = id.nickname,
+                            senderIp = NetworkUtils.getLocalLanIpAddress(),
+                            senderPort = repository.signalingEngine.activePort.value,
+                            callId = callId,
+                            targetPeerId = peerId,
+                            candidate = candidate.sdp,
+                            sdpMid = candidate.sdpMid,
+                            sdpMLineIndex = candidate.sdpMLineIndex
+                        )
+                    )
+                }
+            }
+
+            override fun onPeerConnected(peerId: String) {
+                scope.launch {
+                    _callState.update { state ->
+                        val active = state as? CallState.Active ?: return@update state
+                        active.copy(
+                            participants = active.participants.map { p ->
+                                if (p.peerId == peerId) p.copy(isConnected = true) else p
+                            }
+                        )
+                    }
+                }
+            }
+
+            override fun onPeerDisconnected(peerId: String) {
+                scope.launch {
+                    _callState.update { state ->
+                        val active = state as? CallState.Active ?: return@update state
+                        active.copy(
+                            participants = active.participants.map { p ->
+                                if (p.peerId == peerId) p.copy(isConnected = false) else p
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startGroupRoomAnnouncer(callId: String) {
+        groupAnnounceJob?.cancel()
+        groupAnnounceJob = scope.launch {
+            while (true) {
+                val active = _callState.value as? CallState.Active
+                if (active == null || !active.isGroup || active.callId != callId) break
+                val id = identity.value
+                val myIp = NetworkUtils.getLocalLanIpAddress()
+                val endpoints = buildRosterEndpoints(id, myIp, active.participants)
+                val announce = SignalingMessage(
+                    type = SignalingType.GROUP_CALL_ANNOUNCE,
+                    senderId = id.uuid,
+                    senderName = id.nickname,
+                    senderIp = myIp,
+                    senderPort = repository.signalingEngine.activePort.value,
+                    callId = callId,
+                    isVideo = active.isVideo,
+                    groupId = active.groupId,
+                    groupName = active.groupName ?: active.peer.nickname,
+                    memberEndpoints = endpoints
+                )
+                repository.peers.value.filter { it.isOnline && it.deviceId != id.uuid }.forEach { peer ->
+                    repository.signalingEngine.sendMessage(peer.ipAddress, peer.port, announce)
+                }
+                delay(5000L)
+            }
+        }
+    }
+
+    private fun observeLanRoomExpiry() {
+        scope.launch {
+            while (true) {
+                delay(6000L)
+                val cutoff = System.currentTimeMillis() - 16_000L
+                _activeLanGroupCalls.update { list -> list.filter { it.lastSeenAt >= cutoff } }
+            }
+        }
+    }
+
+    private fun broadcastLocalCallParticipantState(active: CallState.Active) {
+        scope.launch {
+            val id = identity.value
+            val msg = SignalingMessage(
+                type = if (active.isGroup) SignalingType.GROUP_CALL_STATE else SignalingType.CALL_STATE_SYNC,
+                senderId = id.uuid,
+                senderName = id.nickname,
+                senderIp = NetworkUtils.getLocalLanIpAddress(),
+                callId = active.callId,
+                isMicMuted = active.isMicMuted,
+                isCameraEnabled = active.isCameraEnabled,
+                isScreenSharing = active.isScreenSharing,
+                isHandRaised = active.isHandRaised
+            )
+            sendToActiveCallPeers(active, msg)
+        }
+    }
+
+    private suspend fun sendToActiveCallPeers(active: CallState.Active, msg: SignalingMessage) {
+        if (active.isGroup) {
+            active.participants.forEach { p ->
+                repository.signalingEngine.sendMessage(p.ipAddress, p.port, msg)
+            }
+        } else if (activePeerIp.isNotBlank()) {
+            repository.signalingEngine.sendMessage(activePeerIp, activePeerPort, msg)
+        }
+    }
+
+    private fun appendCallReaction(senderName: String, emoji: String) {
+        val reaction = CallReactionUi(
+            id = UUID.randomUUID().toString(),
+            senderName = senderName,
+            emoji = emoji
+        )
+        _callReactions.update { (it + reaction).takeLast(12) }
+        scope.launch {
+            delay(3400L)
+            _callReactions.update { list -> list.filterNot { it.id == reaction.id } }
+        }
+    }
+
+    private fun recordCallLog(
+        title: String,
+        peerIds: List<String>,
+        isGroup: Boolean,
+        isVideo: Boolean,
+        direction: String,
+        durationSec: Long
+    ) {
+        scope.launch {
+            chatRepository.logCall(
+                CallLogEntity(
+                    id = UUID.randomUUID().toString(),
+                    title = title,
+                    peerIdsCsv = peerIds.joinToString(","),
+                    isGroup = isGroup,
+                    isVideo = isVideo,
+                    direction = direction,
+                    durationSec = durationSec
+                )
+            )
+        }
+    }
+
+    private fun buildRosterEndpoints(
+        me: DeviceIdentity,
+        myIp: String,
+        participants: List<GroupParticipantUi>
+    ): List<String> {
+        val myPort = repository.signalingEngine.activePort.value
+        val selfEntry = "${me.uuid}|${me.nickname.replace("|", " ")}|$myIp|$myPort"
+        val others = participants.map { p ->
+            "${p.peerId}|${p.name.replace("|", " ")}|${p.ipAddress}|${p.port}"
+        }
+        return (listOf(selfEntry) + others).distinctBy { it.substringBefore("|") }
+    }
+
+    private fun parseRosterEndpoints(entries: List<String>?): List<GroupParticipantUi> {
+        return entries.orEmpty().mapNotNull { raw ->
+            val parts = raw.split("|")
+            if (parts.size < 4) return@mapNotNull null
+            val port = parts[3].toIntOrNull() ?: SignalingEngine.SIGNALING_PORT
+            GroupParticipantUi(
+                peerId = parts[0],
+                name = parts[1],
+                ipAddress = parts[2],
+                port = port,
+                isConnected = false
+            )
         }
     }
 
