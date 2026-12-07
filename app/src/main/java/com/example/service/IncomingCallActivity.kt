@@ -22,9 +22,9 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material.icons.filled.ChildCare
-import androidx.compose.material.icons.filled.Videocam
+import com.example.ui.icons.CallEnd
+import com.example.ui.icons.ChildCare
+import com.example.ui.icons.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon

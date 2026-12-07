@@ -45,14 +45,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.outlined.Chat
+import com.example.ui.icons.Chat
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.ChildCare
-import androidx.compose.material.icons.filled.SettingsInputAntenna
+import com.example.ui.icons.ChildCare
+import com.example.ui.icons.SettingsInputAntenna
 import androidx.compose.material.icons.outlined.Call
-import androidx.compose.material.icons.outlined.ChildCare
-import androidx.compose.material.icons.outlined.SettingsInputAntenna
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
