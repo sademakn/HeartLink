@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -221,6 +222,43 @@ object MediaExportHelper {
         }
         return runCatching {
             context.startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+    }
+
+    fun shareMessageContent(
+        context: Context,
+        text: String,
+        mediaPathOrUri: String?,
+        mimeType: String?
+    ): Boolean {
+        val cleanText = text.trim()
+        val uri = mediaPathOrUri?.let { resolvePlayableUri(context, it) }
+        val intent = if (uri != null) {
+            val resolvedMime = mimeType?.takeIf { it.isNotBlank() } ?: "*/*"
+            Intent(Intent.ACTION_SEND).apply {
+                type = resolvedMime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (cleanText.isNotEmpty()) {
+                    putExtra(Intent.EXTRA_TEXT, cleanText)
+                }
+                clipData = ClipData.newRawUri("HearthLink Media", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else if (cleanText.isNotEmpty()) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, cleanText)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            return false
+        }
+
+        return runCatching {
+            context.startActivity(
+                Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
             true
         }.getOrDefault(false)
     }

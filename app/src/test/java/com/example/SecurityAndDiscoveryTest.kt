@@ -133,6 +133,21 @@ class SecurityAndDiscoveryTest {
         assertEquals("dev-host-1", parsedLink?.deviceId)
         assertEquals("Mom Phone", parsedLink?.nickname)
 
+        val httpConnect = NetworkUtils.buildShareableHttpConnectLink(
+            ip = "192.168.43.1",
+            httpPort = 8080,
+            signalingPort = 8991,
+            deviceId = "dev-host-1",
+            nickname = "Mom Phone"
+        )
+        assertTrue(httpConnect.startsWith("http://192.168.43.1:8080/connect?"))
+        val parsedHttpConnect = NetworkUtils.parseConnectInput(httpConnect)
+        assertNotNull(parsedHttpConnect)
+        assertEquals("192.168.43.1", parsedHttpConnect?.ip)
+        assertEquals(8991, parsedHttpConnect?.port)
+        assertEquals("dev-host-1", parsedHttpConnect?.deviceId)
+        assertEquals("Mom Phone", parsedHttpConnect?.nickname)
+
         val parsedPortal = NetworkUtils.parseConnectInput("https://10.24.8.15:8443/call?token=abc")
         assertNotNull(parsedPortal)
         assertEquals("10.24.8.15", parsedPortal?.ip)

@@ -2,6 +2,7 @@ package com.example.network.tv
 
 import android.util.Log
 import com.example.network.discovery.LanPortAllocator
+import com.example.network.discovery.NetworkUtils
 import com.example.network.security.LanSecurityManager
 import com.example.network.share.ByteRangeResult
 import com.example.network.share.HttpRangeParser
@@ -237,6 +238,9 @@ class TvCastServer(
                                     ContentType.Text.Html,
                                     HttpStatusCode.OK
                                 )
+                            }
+                            get("/connect") {
+                                handleDirectConnectLanding(call)
                             }
                             get("/share/{fileId}/{fileName...}") {
                                 handleFileShareRequest(call, headOnly = false)
@@ -544,5 +548,85 @@ class TvCastServer(
             return false
         }
         return true
+    }
+
+    private suspend fun handleDirectConnectLanding(call: ApplicationCall) {
+        call.response.header("X-Content-Type-Options", "nosniff")
+        call.response.header("X-Frame-Options", "SAMEORIGIN")
+        call.response.header("Referrer-Policy", "no-referrer")
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        val remoteHost = call.request.origin.remoteHost
+        if (!securityManager.allowRequestFrom(remoteHost, maxRequestsPer10Sec = 60)) {
+            call.respondText("Too many requests", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
+            return
+        }
+
+        val ipParam = call.request.queryParameters["ip"]?.trim()
+            ?.takeIf { NetworkUtils.isValidIpv4(it) }
+            ?: NetworkUtils.getLocalLanIpAddress()
+        val portParam = call.request.queryParameters["port"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 8989
+        val idParam = call.request.queryParameters["id"]?.trim()?.take(64)
+        val nameParam = call.request.queryParameters["name"]?.trim()?.take(32) ?: hostDisplayName
+
+        val appDeepLink = NetworkUtils.buildPeerConnectLink(
+            ip = ipParam,
+            port = portParam,
+            deviceId = idParam,
+            nickname = nameParam
+        )
+        val safeName = escapeHtml(nameParam)
+        val safeEndpoint = escapeHtml("$ipParam:$portParam")
+        val safeDeepLink = escapeHtml(appDeepLink)
+
+        val html = """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <title>Connect to $safeName • HearthLink</title>
+              <style>
+                body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0D121D;color:#EEF3FF;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:20px;}
+                .card{max-width:420px;width:100%;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:24px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.4);}
+                .badge{display:inline-block;padding:4px 12px;border-radius:999px;background:rgba(56,189,248,.16);color:#7DD3FC;font-size:12px;font-weight:700;letter-spacing:.4px;}
+                h1{margin:14px 0 6px;font-size:22px;}
+                .sub{color:#9FB0CC;font-size:14px;margin-bottom:20px;}
+                .endpoint{background:rgba(0,0,0,.32);border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:12px;font-family:monospace;font-size:15px;margin-bottom:18px;word-break:break-all;}
+                .btn{display:block;width:100%;box-sizing:border-box;padding:14px 16px;border-radius:14px;background:linear-gradient(135deg,#0EA5E9,#2563EB);color:#fff;text-decoration:none;font-weight:700;font-size:15px;border:none;cursor:pointer;margin-bottom:10px;}
+                .btn-sec{background:rgba(255,255,255,.1);color:#EEF3FF;}
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <div class="badge">LOCAL WI-FI PEER</div>
+                <h1>$safeName</h1>
+                <div class="sub">Tap below to add and connect to this device in HearthLink on local Wi-Fi.</div>
+                <div class="endpoint">$safeEndpoint</div>
+                <a class="btn" href="$safeDeepLink">Open in HearthLink</a>
+                <button class="btn btn-sec" onclick="copyText('$safeEndpoint')">Copy IP:Port</button>
+              </div>
+              <script>
+                function copyText(txt){
+                  if(navigator.clipboard){navigator.clipboard.writeText(txt);}
+                  else{var t=document.createElement('textarea');t.value=txt;document.body.appendChild(t);t.select();document.execCommand('copy');document.body.removeChild(t);}
+                }
+              </script>
+            </body>
+            </html>
+        """.trimIndent()
+        call.respondText(html, ContentType.Text.Html, HttpStatusCode.OK)
+    }
+
+    private fun escapeHtml(raw: String): String = buildString(raw.length) {
+        raw.forEach { ch ->
+            when (ch) {
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '&' -> append("&amp;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(ch)
+            }
+        }
     }
 }

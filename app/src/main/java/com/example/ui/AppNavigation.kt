@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -617,79 +616,79 @@ fun HearthLinkRoot(
                     val group = remember(chatGroups, thread.threadId) {
                         if (thread.isGroup) chatGroups.firstOrNull { it.groupId == thread.threadId } else null
                     }
-                    Box(
+                    ChatThreadScreen(
+                        thread = thread,
+                        myDeviceId = identity.uuid,
+                        messages = threadMessages,
+                        group = group,
+                        peers = peers,
+                        transferProgress = transferProgress,
+                        onBack = { activeChatThread = null },
+                        onMarkRead = { viewModel.markThreadRead(thread.threadId) },
+                        onSendText = { text, targets, replyId, replyPrev ->
+                            viewModel.sendChatText(
+                                threadId = thread.threadId,
+                                isGroup = thread.isGroup,
+                                text = text,
+                                targetPeers = targets,
+                                replyToId = replyId,
+                                replyPreview = replyPrev
+                            )
+                        },
+                        onSendMediaUri = { uri, caption, targets ->
+                            viewModel.sendChatMediaUri(
+                                threadId = thread.threadId,
+                                isGroup = thread.isGroup,
+                                uri = uri,
+                                caption = caption,
+                                targetPeers = targets
+                            )
+                        },
+                        onSendVoiceNote = { audioFile, targets ->
+                            viewModel.sendVoiceNote(
+                                threadId = thread.threadId,
+                                isGroup = thread.isGroup,
+                                audioFile = audioFile,
+                                targetPeers = targets
+                            )
+                        },
+                        onToggleReaction = { msgId, emoji, targets ->
+                            viewModel.toggleMessageReaction(msgId, emoji, targets)
+                        },
+                        onRemoveMessageMedia = { msgId, targets ->
+                            viewModel.removeMessageMedia(msgId, targets)
+                        },
+                        onSaveToGallery = viewModel::saveMessageMediaToGallery,
+                        onSaveToUri = viewModel::saveMessageMediaToUri,
+                        onDownloadRemote = viewModel::downloadRemoteMediaToDownloads,
+                        onDownloadRemoteToUri = viewModel::downloadRemoteMediaToUri,
+                        onCancelDownload = viewModel::cancelMediaDownload,
+                        onOpenMedia = viewModel::openMessageMedia,
+                        onClearThreadMedia = { viewModel.clearThreadMedia(thread.threadId) },
+                        onDeleteGroup = { viewModel.deleteChatGroup(thread.threadId) },
+                        onStartVideoCall = { targets ->
+                            if (thread.isGroup) {
+                                viewModel.startGroupCall(targets, true, thread.threadId, thread.title)
+                            } else {
+                                targets.firstOrNull()?.let { viewModel.startIntercomCall(it, true) }
+                            }
+                        },
+                        onStartVoiceCall = { targets ->
+                            if (thread.isGroup) {
+                                viewModel.startGroupCall(targets, false, thread.threadId, thread.title)
+                            } else {
+                                targets.firstOrNull()?.let { viewModel.startIntercomCall(it, false) }
+                            }
+                        },
+                        onSuppressAutoPip = onSuppressAutoPip,
                         modifier = Modifier
                             .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.safeDrawing)
-                            .imePadding()
-                    ) {
-                        ChatThreadScreen(
-                            thread = thread,
-                            myDeviceId = identity.uuid,
-                            messages = threadMessages,
-                            group = group,
-                            peers = peers,
-                            transferProgress = transferProgress,
-                            onBack = { activeChatThread = null },
-                            onMarkRead = { viewModel.markThreadRead(thread.threadId) },
-                            onSendText = { text, targets, replyId, replyPrev ->
-                                viewModel.sendChatText(
-                                    threadId = thread.threadId,
-                                    isGroup = thread.isGroup,
-                                    text = text,
-                                    targetPeers = targets,
-                                    replyToId = replyId,
-                                    replyPreview = replyPrev
-                                )
-                            },
-                            onSendMediaUri = { uri, caption, targets ->
-                                viewModel.sendChatMediaUri(
-                                    threadId = thread.threadId,
-                                    isGroup = thread.isGroup,
-                                    uri = uri,
-                                    caption = caption,
-                                    targetPeers = targets
-                                )
-                            },
-                            onSendVoiceNote = { audioFile, targets ->
-                                viewModel.sendVoiceNote(
-                                    threadId = thread.threadId,
-                                    isGroup = thread.isGroup,
-                                    audioFile = audioFile,
-                                    targetPeers = targets
-                                )
-                            },
-                            onToggleReaction = { msgId, emoji, targets ->
-                                viewModel.toggleMessageReaction(msgId, emoji, targets)
-                            },
-                            onRemoveMessageMedia = { msgId, targets ->
-                                viewModel.removeMessageMedia(msgId, targets)
-                            },
-                            onSaveToGallery = viewModel::saveMessageMediaToGallery,
-                            onSaveToUri = viewModel::saveMessageMediaToUri,
-                            onDownloadRemote = viewModel::downloadRemoteMediaToDownloads,
-                            onDownloadRemoteToUri = viewModel::downloadRemoteMediaToUri,
-                            onCancelDownload = viewModel::cancelMediaDownload,
-                            onOpenMedia = viewModel::openMessageMedia,
-                            onClearThreadMedia = { viewModel.clearThreadMedia(thread.threadId) },
-                            onDeleteGroup = { viewModel.deleteChatGroup(thread.threadId) },
-                            onStartVideoCall = { targets ->
-                                if (thread.isGroup) {
-                                    viewModel.startGroupCall(targets, true, thread.threadId, thread.title)
-                                } else {
-                                    targets.firstOrNull()?.let { viewModel.startIntercomCall(it, true) }
-                                }
-                            },
-                            onStartVoiceCall = { targets ->
-                                if (thread.isGroup) {
-                                    viewModel.startGroupCall(targets, false, thread.threadId, thread.title)
-                                } else {
-                                    targets.firstOrNull()?.let { viewModel.startIntercomCall(it, false) }
-                                }
-                            },
-                            onSuppressAutoPip = onSuppressAutoPip
-                        )
-                    }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                    )
                 }
             }
 

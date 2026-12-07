@@ -67,6 +67,17 @@ class LanVideoProcessor(
     }
 
     private var frameCounter = 0
+    private var reusableSrcRow = ByteArray(0)
+    private var reusableDstRow = ByteArray(0)
+
+    private fun ensureRowCapacity(width: Int) {
+        if (reusableSrcRow.size < width) {
+            reusableSrcRow = ByteArray(width)
+        }
+        if (reusableDstRow.size < width) {
+            reusableDstRow = ByteArray(width)
+        }
+    }
 
     override fun onCapturerStarted(success: Boolean) {
         downstream.onCapturerStarted(success)
@@ -81,8 +92,14 @@ class LanVideoProcessor(
         val mode = filterMode
         frameCounter++
 
-        // Sample average luma every 12th frame to detect dark rooms effortlessly
         if (mode == VideoFilterMode.NATURAL && !autoNightVision) {
+            downstream.onFrameCaptured(frame)
+            return
+        }
+
+        // Fast-path: when autoNightVision is active and currently off, only sample luma every 30 frames
+        // instead of converting every camera frame via toI420()
+        if (mode == VideoFilterMode.NATURAL && autoNightVision && !_effectiveNightBoost.value && frameCounter % 30 != 0) {
             downstream.onFrameCaptured(frame)
             return
         }
@@ -94,13 +111,16 @@ class LanVideoProcessor(
         }
 
         var useNightBoost = mode == VideoFilterMode.NIGHT_VISION
-        if (mode == VideoFilterMode.NATURAL && autoNightVision && (frameCounter % 10 == 0 || _effectiveNightBoost.value)) {
-            val avgY = measureAverageLuma(i420.dataY, i420.strideY, i420.width, i420.height)
-            _ambientLuminance.value = avgY
-            // Hysteresis prevents flickering around threshold
-            val shouldBoost = if (_effectiveNightBoost.value) avgY < 78 else avgY < 60
-            _effectiveNightBoost.value = shouldBoost
-            useNightBoost = shouldBoost
+        if (mode == VideoFilterMode.NATURAL && autoNightVision) {
+            if (frameCounter % 30 == 0) {
+                val avgY = measureAverageLuma(i420.dataY, i420.strideY, i420.width, i420.height)
+                _ambientLuminance.value = avgY
+                val shouldBoost = if (_effectiveNightBoost.value) avgY < 78 else avgY < 60
+                _effectiveNightBoost.value = shouldBoost
+                useNightBoost = shouldBoost
+            } else {
+                useNightBoost = _effectiveNightBoost.value
+            }
         } else if (mode != VideoFilterMode.NATURAL) {
             _effectiveNightBoost.value = useNightBoost
         }
@@ -152,7 +172,6 @@ class LanVideoProcessor(
         val h = src.height
         val dst = JavaI420Buffer.allocate(w, h)
         applyLutToPlane(src.dataY, src.strideY, dst.dataY, dst.strideY, w, h, nightVisionYLut)
-        // Slight cool-mint tint reduction -> gentle clarity in low light
         copyChromaWithShift(src.dataU, src.strideU, dst.dataU, dst.strideU, (w + 1) / 2, (h + 1) / 2, 0)
         copyChromaWithShift(src.dataV, src.strideV, dst.dataV, dst.strideV, (w + 1) / 2, (h + 1) / 2, -6)
         return dst
@@ -163,7 +182,6 @@ class LanVideoProcessor(
         val h = src.height
         val dst = JavaI420Buffer.allocate(w, h)
         applyLutToPlane(src.dataY, src.strideY, dst.dataY, dst.strideY, w, h, warmYLut)
-        // Golden copper warmth: slightly lower U (blue), raise V (red)
         copyChromaWithShift(src.dataU, src.strideU, dst.dataU, dst.strideU, (w + 1) / 2, (h + 1) / 2, -7)
         copyChromaWithShift(src.dataV, src.strideV, dst.dataV, dst.strideV, (w + 1) / 2, (h + 1) / 2, 9)
         return dst
@@ -173,14 +191,14 @@ class LanVideoProcessor(
         val w = src.width
         val h = src.height
         val dst = JavaI420Buffer.allocate(w, h)
+        ensureRowCapacity(w)
         val block = 16
         val srcY = src.dataY
         val srcStrideY = src.strideY
-        val dstY = dst.dataY
+        val dstY = dst.dataY.duplicate()
         val dstStrideY = dst.strideY
         val srcLimit = srcY.limit()
 
-        // Fast block-averaged mosaic blur on Y plane (softens silhouettes smoothly in <1ms)
         for (by in 0 until h step block) {
             val maxY = (by + block).coerceAtMost(h)
             for (bx in 0 until w step block) {
@@ -198,11 +216,11 @@ class LanVideoProcessor(
                     }
                 }
                 val avg = if (cnt > 0) (sum / cnt).toByte() else 128.toByte()
+                val fillLen = maxX - bx
+                reusableDstRow.fill(avg, 0, fillLen)
                 for (y in by until maxY) {
-                    val dr = y * dstStrideY
-                    for (x in bx until maxX) {
-                        dstY.put(dr + x, avg)
-                    }
+                    dstY.position(y * dstStrideY + bx)
+                    dstY.put(reusableDstRow, 0, fillLen)
                 }
             }
         }
@@ -223,17 +241,21 @@ class LanVideoProcessor(
         height: Int,
         lut: ByteArray
     ) {
-        val limit = src.limit()
+        ensureRowCapacity(width)
+        val srcDup = src.duplicate()
+        val dstDup = dst.duplicate()
+        val limit = srcDup.limit()
         for (y in 0 until height) {
             val sRow = y * srcStride
-            val dRow = y * dstStride
-            for (x in 0 until width) {
-                val pos = sRow + x
-                if (pos < limit) {
-                    val raw = src.get(pos).toInt() and 0xFF
-                    dst.put(dRow + x, lut[raw])
-                }
+            if (sRow >= limit) break
+            val copyLen = minOf(width, limit - sRow)
+            srcDup.position(sRow)
+            srcDup.get(reusableSrcRow, 0, copyLen)
+            for (x in 0 until copyLen) {
+                reusableDstRow[x] = lut[reusableSrcRow[x].toInt() and 0xFF]
             }
+            dstDup.position(y * dstStride)
+            dstDup.put(reusableDstRow, 0, copyLen)
         }
     }
 
@@ -246,16 +268,26 @@ class LanVideoProcessor(
         height: Int,
         shift: Int
     ) {
-        val limit = src.limit()
+        ensureRowCapacity(width)
+        val srcDup = src.duplicate()
+        val dstDup = dst.duplicate()
+        val limit = srcDup.limit()
         for (y in 0 until height) {
             val sRow = y * srcStride
-            val dRow = y * dstStride
-            for (x in 0 until width) {
-                val pos = sRow + x
-                if (pos < limit) {
-                    val v = ((src.get(pos).toInt() and 0xFF) + shift).coerceIn(16, 240)
-                    dst.put(dRow + x, v.toByte())
+            if (sRow >= limit) break
+            val copyLen = minOf(width, limit - sRow)
+            srcDup.position(sRow)
+            srcDup.get(reusableSrcRow, 0, copyLen)
+            if (shift == 0) {
+                dstDup.position(y * dstStride)
+                dstDup.put(reusableSrcRow, 0, copyLen)
+            } else {
+                for (x in 0 until copyLen) {
+                    val v = ((reusableSrcRow[x].toInt() and 0xFF) + shift).coerceIn(16, 240)
+                    reusableDstRow[x] = v.toByte()
                 }
+                dstDup.position(y * dstStride)
+                dstDup.put(reusableDstRow, 0, copyLen)
             }
         }
     }

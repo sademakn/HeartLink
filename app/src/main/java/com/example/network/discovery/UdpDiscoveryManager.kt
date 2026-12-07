@@ -43,8 +43,10 @@ class UdpDiscoveryManager {
     companion object {
         private const val TAG = "UdpDiscoveryManager"
         const val UDP_DISCOVERY_PORT = 8990
-        private const val BEACON_INTERVAL_MS = 4500L
-        private const val STALE_PEER_MS = 25_000L
+        private const val FAST_BURST_INTERVAL_MS = 3_500L
+        private const val BEACON_INTERVAL_MS = 18_000L
+        private const val STALE_PEER_MS = 48_000L
+        private const val EXPIRY_CHECK_INTERVAL_MS = 20_000L
     }
 
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
@@ -201,9 +203,16 @@ class UdpDiscoveryManager {
 
     private fun startBroadcaster() {
         broadcasterJob = scope.launch {
+            var burstCount = 0
             while (isActive) {
                 sendBeaconOnce()
-                delay(BEACON_INTERVAL_MS)
+                val nextDelay = if (burstCount < 3) {
+                    burstCount++
+                    FAST_BURST_INTERVAL_MS
+                } else {
+                    BEACON_INTERVAL_MS
+                }
+                delay(nextDelay)
             }
         }
     }
@@ -211,10 +220,14 @@ class UdpDiscoveryManager {
     private fun startExpiryLoop() {
         cleanupJob = scope.launch {
             while (isActive) {
-                delay(8_000L)
+                delay(EXPIRY_CHECK_INTERVAL_MS)
                 val cutoff = System.currentTimeMillis() - STALE_PEER_MS
                 _discoveredPeers.update { map ->
-                    map.filterValues { it.lastSeenAt >= cutoff }
+                    if (map.values.none { it.lastSeenAt < cutoff }) {
+                        map
+                    } else {
+                        map.filterValues { it.lastSeenAt >= cutoff }
+                    }
                 }
             }
         }

@@ -13,10 +13,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -27,6 +29,8 @@ class NsdDiscoveryManager(
         private const val TAG = "NsdDiscoveryManager"
         const val SERVICE_TYPE = "_homeintercom._tcp."
         const val DEFAULT_PORT = 8989
+        private const val DISCOVERY_WINDOW_MS = 20_000L
+        private const val DISCOVERY_COOLDOWN_MS = 90_000L
     }
 
     private val nsdManager: NsdManager? =
@@ -39,6 +43,7 @@ class NsdDiscoveryManager(
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var resolverJob: Job? = null
+    private var periodicDiscoveryJob: Job? = null
     private val resolveQueue = Channel<NsdServiceInfo>(Channel.BUFFERED)
 
     private var localUuid: String = ""
@@ -57,10 +62,9 @@ class NsdDiscoveryManager(
 
     fun start(uuid: String, nickname: String, role: DeviceRole, port: Int = DEFAULT_PORT) {
         localUuid = uuid
-        acquireMulticastLock()
         startResolverWorker()
         registerService(uuid, nickname, role, port)
-        startDiscovery()
+        scheduleDiscoveryLoop()
     }
 
     fun updateRegistration(uuid: String, nickname: String, role: DeviceRole, port: Int = DEFAULT_PORT) {
@@ -70,16 +74,33 @@ class NsdDiscoveryManager(
     }
 
     fun refreshDiscovery() {
-        stopDiscovery()
-        startDiscovery()
+        scheduleDiscoveryLoop()
     }
 
     fun stop() {
+        periodicDiscoveryJob?.cancel()
+        periodicDiscoveryJob = null
         stopDiscovery()
         unregisterService()
         resolverJob?.cancel()
         resolverJob = null
         releaseMulticastLock()
+    }
+
+    private fun scheduleDiscoveryLoop() {
+        periodicDiscoveryJob?.cancel()
+        stopDiscovery()
+        releaseMulticastLock()
+        periodicDiscoveryJob = scope.launch {
+            while (isActive) {
+                acquireMulticastLock()
+                startDiscovery()
+                delay(DISCOVERY_WINDOW_MS)
+                stopDiscovery()
+                releaseMulticastLock()
+                delay(DISCOVERY_COOLDOWN_MS)
+            }
+        }
     }
 
     private fun acquireMulticastLock() {

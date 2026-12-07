@@ -419,134 +419,44 @@ fun ChatsScreen(
                     }
                 }
             } else {
-                items(conversations, key = { it.threadId }) { row ->
-                    LiquidGlassCard(
-                        onClick = {
-                            onOpenThread(
-                                ActiveChatThreadSelection(
-                                    threadId = row.threadId,
-                                    title = row.title,
-                                    isGroup = row.isGroup
-                                )
-                            )
-                        },
-                        shape = MaterialTheme.shapes.large,
-                        accentColor = if (row.unreadCount > 0) MaterialTheme.colorScheme.primary else null,
-                        highlighted = row.unreadCount > 0,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateItem()
-                            .testTag("chat_thread_card_${row.threadId}")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            MonogramGlassAvatar(
-                                name = row.title,
-                                accentColor = if (row.isGroup) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                                secondaryColor = if (row.isGroup) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
-                                size = 48.dp,
-                                shape = CircleShape,
-                                iconContent = if (row.isGroup) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Default.Groups,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                } else null
-                            )
+                val groupConversations = conversations.filter { it.isGroup }
+                val directConversations = conversations.filter { !it.isGroup }
 
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = row.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                                        shape = CircleShape
-                                    ) {
-                                        Text(
-                                            text = if (row.isGroup) strings.groupChatBadge else strings.directChatBadge,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    if (!row.isGroup) {
-                                        PulseStatusDot(
-                                            isOnline = row.isOnline,
-                                            activeColor = StatusOnline,
-                                            inactiveColor = StatusOffline,
-                                            size = 7.dp
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = row.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                if (groupConversations.isNotEmpty()) {
+                    item(key = "group_chats_header") {
+                        ChatSectionHeader(
+                            title = strings.sectionGroupChats,
+                            count = groupConversations.size
+                        )
+                    }
+                    items(groupConversations, key = { it.threadId }) { row ->
+                        ConversationRowCard(
+                            row = row,
+                            peers = peers,
+                            onOpenThread = onOpenThread,
+                            onStartDirectCall = onStartDirectCall,
+                            onStartGroupCall = onStartGroupCall,
+                            modifier = Modifier.animateItem()
+                        )
+                    }
+                }
 
-                            if (row.unreadCount > 0) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = CircleShape
-                                ) {
-                                    Text(
-                                        text = row.unreadCount.toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-
-                            if (row.peer != null && row.peer.isOnline) {
-                                IconButton(
-                                    onClick = { onStartDirectCall(row.peer, true) }
-                                ) {
-                                    Icon(
-                                        Icons.Default.Videocam,
-                                        contentDescription = strings.videoBtn,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            } else if (row.group != null) {
-                                val groupMemberIds = row.group.memberIdsCsv.split(",").toSet()
-                                val groupOnlinePeers = peers.filter {
-                                    it.isOnline && groupMemberIds.contains(it.deviceId)
-                                }
-                                IconButton(
-                                    onClick = {
-                                        onStartGroupCall(groupOnlinePeers, true, row.group.groupId, row.group.name)
-                                    }
-                                ) {
-                                    Icon(
-                                        Icons.Default.Videocam,
-                                        contentDescription = strings.groupCallBtn,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
+                if (directConversations.isNotEmpty()) {
+                    item(key = "direct_chats_header") {
+                        ChatSectionHeader(
+                            title = strings.sectionDirectChats,
+                            count = directConversations.size
+                        )
+                    }
+                    items(directConversations, key = { it.threadId }) { row ->
+                        ConversationRowCard(
+                            row = row,
+                            peers = peers,
+                            onOpenThread = onOpenThread,
+                            onStartDirectCall = onStartDirectCall,
+                            onStartGroupCall = onStartGroupCall,
+                            modifier = Modifier.animateItem()
+                        )
                     }
                 }
             }
@@ -612,6 +522,178 @@ fun ChatsScreen(
             onClearAllChats = onClearAllChats,
             onDismiss = { showStorageDialog = false }
         )
+    }
+}
+
+@Composable
+private fun ChatSectionHeader(
+    title: String,
+    count: Int
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        LiquidGlassSurface(
+            shape = CircleShape,
+            elevation = 0.dp
+        ) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConversationRowCard(
+    row: ConversationRowItem,
+    peers: List<PeerDevice>,
+    onOpenThread: (ActiveChatThreadSelection) -> Unit,
+    onStartDirectCall: (PeerDevice, Boolean) -> Unit,
+    onStartGroupCall: (List<PeerDevice>, Boolean, String?, String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    LiquidGlassCard(
+        onClick = {
+            onOpenThread(
+                ActiveChatThreadSelection(
+                    threadId = row.threadId,
+                    title = row.title,
+                    isGroup = row.isGroup
+                )
+            )
+        },
+        shape = MaterialTheme.shapes.large,
+        accentColor = if (row.unreadCount > 0) MaterialTheme.colorScheme.primary else null,
+        highlighted = row.unreadCount > 0,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("chat_thread_card_${row.threadId}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            MonogramGlassAvatar(
+                name = row.title,
+                accentColor = if (row.isGroup) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                secondaryColor = if (row.isGroup) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                size = 48.dp,
+                shape = CircleShape,
+                iconContent = if (row.isGroup) {
+                    {
+                        Icon(
+                            imageVector = Icons.Default.Groups,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                } else null
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = row.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = if (row.isGroup) strings.groupChatBadge else strings.directChatBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (!row.isGroup) {
+                        PulseStatusDot(
+                            isOnline = row.isOnline,
+                            activeColor = StatusOnline,
+                            inactiveColor = StatusOffline,
+                            size = 7.dp
+                        )
+                    }
+                }
+                Text(
+                    text = row.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (row.unreadCount > 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = CircleShape
+                ) {
+                    Text(
+                        text = row.unreadCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (row.peer != null && row.peer.isOnline) {
+                IconButton(
+                    onClick = { onStartDirectCall(row.peer, true) }
+                ) {
+                    Icon(
+                        Icons.Default.Videocam,
+                        contentDescription = strings.videoBtn,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            } else if (row.group != null) {
+                val groupMemberIds = row.group.memberIdsCsv.split(",").toSet()
+                val groupOnlinePeers = peers.filter {
+                    it.isOnline && groupMemberIds.contains(it.deviceId)
+                }
+                IconButton(
+                    onClick = {
+                        onStartGroupCall(groupOnlinePeers, true, row.group.groupId, row.group.name)
+                    }
+                ) {
+                    Icon(
+                        Icons.Default.Videocam,
+                        contentDescription = strings.groupCallBtn,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -107,17 +107,19 @@ fun SettingsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
                 text = strings.settingsTitle,
-                style = MaterialTheme.typography.headlineSmall
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 4.dp)
             )
 
-            // Device Name
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Category 1: Identity & Appearance
+            SettingsCategoryCard(title = strings.sectionIdentityAppearance) {
                 Text(
                     text = strings.deviceIdentityLabel,
                     style = MaterialTheme.typography.labelLarge,
@@ -150,12 +152,9 @@ fun SettingsSheet(
                         )
                     }
                 }
-            }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
-            // Language Switcher (English / Persian)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -184,10 +183,7 @@ fun SettingsSheet(
                         )
                     }
                 }
-            }
 
-            // Theme Mode Switcher
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -219,8 +215,8 @@ fun SettingsSheet(
                 }
             }
 
-            // Default Video Quality
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Category 2: Call Quality & TV Mode
+            SettingsCategoryCard(title = strings.sectionCallAndTv) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -249,12 +245,39 @@ fun SettingsSheet(
                         )
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tv,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Text(
+                            text = strings.tvModeBtn,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    Switch(
+                        checked = identity.tvModeEnabled,
+                        onCheckedChange = onToggleTvMode,
+                        modifier = Modifier.testTag("settings_tv_mode_switch")
+                    )
+                }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // Local Chat Storage & Auto-Retention (Max 30 Days & 2.00 GB Hard Cap)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Category 3: Local Chat Storage & Auto-Clean
+            SettingsCategoryCard(title = strings.sectionLocalStorage) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -284,7 +307,8 @@ fun SettingsSheet(
                 )
                 Text(
                     text = "${strings.storageUsedLabel}: ${formatBytesCompact(storageStats.usedBytes)} / 2.00 GB",
-                    style = MaterialTheme.typography.labelMedium
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     text = strings.autoDeleteLabel,
@@ -336,10 +360,8 @@ fun SettingsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // LAN Security & Portal Access Token
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Category 4: LAN Security & Access Token
+            SettingsCategoryCard(title = strings.sectionLanSecurity) {
                 val hasPin = identity.networkPasscode.isNotEmpty()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -445,34 +467,6 @@ fun SettingsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // TV Receiver Mode Toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Tv, contentDescription = null)
-                    Text(
-                        text = strings.tvModeBtn,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                }
-                Switch(
-                    checked = identity.tvModeEnabled,
-                    onCheckedChange = onToggleTvMode,
-                    modifier = Modifier.testTag("settings_tv_mode_switch")
-                )
-            }
-
-            Spacer(Modifier.height(2.dp))
-
             OutlinedButton(
                 onClick = {
                     onDismiss()
@@ -490,6 +484,32 @@ fun SettingsSheet(
                 Spacer(Modifier.width(8.dp))
                 Text(strings.exitConfirmBtn)
             }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            content()
         }
     }
 }

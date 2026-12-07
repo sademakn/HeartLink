@@ -44,8 +44,8 @@ class ChatStorageManager(
         const val DEFAULT_RETENTION_DAYS = 30
         const val MAX_RETENTION_DAYS = 30
         const val MAX_STORAGE_BYTES: Long = 2L * 1024L * 1024L * 1024L // 2.00 GB hard internal cache limit
-        const val MAX_SINGLE_MEDIA_BYTES: Long = 256L * 1024L * 1024L // 256 MB auto-cache safety limit
-        const val AUTO_CACHE_MEDIA_THRESHOLD_BYTES: Long = 64L * 1024L * 1024L // Files <= 64 MB auto-cache in chat_media/; larger stream directly
+        const val MAX_SINGLE_MEDIA_BYTES: Long = 1024L * 1024L * 1024L // 1 GB single-file limit within 2 GB cap
+        const val AUTO_CACHE_MEDIA_THRESHOLD_BYTES: Long = 1024L * 1024L * 1024L // Auto-download all incoming files up to 1 GB
         private const val DAY_MS = 24L * 60L * 60L * 1000L
     }
 

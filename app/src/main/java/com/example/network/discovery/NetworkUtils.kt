@@ -109,6 +109,22 @@ object NetworkUtils {
         return "hearthlink://connect?${params.joinToString("&")}"
     }
 
+    fun buildShareableHttpConnectLink(
+        ip: String,
+        httpPort: Int,
+        signalingPort: Int,
+        deviceId: String? = null,
+        nickname: String? = null
+    ): String {
+        val params = buildList {
+            add("ip=${URLEncoder.encode(ip, "UTF-8")}")
+            add("port=$signalingPort")
+            if (!deviceId.isNullOrBlank()) add("id=${URLEncoder.encode(deviceId, "UTF-8")}")
+            if (!nickname.isNullOrBlank()) add("name=${URLEncoder.encode(nickname.take(32), "UTF-8")}")
+        }
+        return "http://$ip:$httpPort/connect?${params.joinToString("&")}"
+    }
+
     private fun parseQueryParams(rawQuery: String?): Map<String, String> {
         if (rawQuery.isNullOrBlank()) return emptyMap()
         val out = linkedMapOf<String, String>()

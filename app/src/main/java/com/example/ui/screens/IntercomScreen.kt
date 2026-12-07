@@ -192,7 +192,15 @@ fun IntercomScreen(
             )
         }
 
-        // 2x2 Tactile Action Tiles (Group Call, Web / iOS Link, Manual IP, Scan LAN)
+        // Quick Actions & LAN Sharing Header
+        item(key = "quick_actions_header") {
+            SectionHeader(
+                title = strings.sectionQuickActions,
+                count = 5
+            )
+        }
+
+        // 2x2 Tactile Action Tiles (Group Call, Web / iOS Link, Manual IP, Scan LAN) + HTTP File Server
         item(key = "quick_actions") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(

@@ -90,11 +90,17 @@ class IntercomForegroundService : Service() {
             }
         }
 
+        const val EXTRA_SCREEN_SHARE_REQUEST_ID = "extra_screen_share_request_id"
+
         @Volatile
         private var screenShareReadyDeferred: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+        @Volatile
+        private var pendingScreenShareRequestId: Long = 0L
+        private val nextScreenShareRequestId = java.util.concurrent.atomic.AtomicLong(1L)
 
         fun setScreenSharingForeground(context: Context, active: Boolean) {
             if (!active) {
+                pendingScreenShareRequestId = 0L
                 screenShareReadyDeferred?.complete(false)
                 screenShareReadyDeferred = null
             }
@@ -112,12 +118,16 @@ class IntercomForegroundService : Service() {
         }
 
         suspend fun awaitScreenShareForegroundReady(context: Context): Boolean {
+            screenShareReadyDeferred?.complete(false)
             val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            val reqId = nextScreenShareRequestId.getAndIncrement()
+            pendingScreenShareRequestId = reqId
             screenShareReadyDeferred = deferred
             val intent = Intent(context, IntercomForegroundService::class.java).apply {
                 action = ACTION_START_SCREEN_SHARE
                 putExtra(EXTRA_SCREEN_SHARING, true)
                 putExtra(EXTRA_IN_CALL, true)
+                putExtra(EXTRA_SCREEN_SHARE_REQUEST_ID, reqId)
             }
             val startedService = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -127,12 +137,20 @@ class IntercomForegroundService : Service() {
                 }
             }.isSuccess
             if (!startedService) {
-                screenShareReadyDeferred = null
+                if (pendingScreenShareRequestId == reqId) {
+                    pendingScreenShareRequestId = 0L
+                    screenShareReadyDeferred = null
+                }
                 return false
             }
-            return kotlinx.coroutines.withTimeoutOrNull(2500L) {
+            val ready = kotlinx.coroutines.withTimeoutOrNull(3000L) {
                 deferred.await()
             } ?: false
+            if (pendingScreenShareRequestId == reqId) {
+                pendingScreenShareRequestId = 0L
+                screenShareReadyDeferred = null
+            }
+            return ready
         }
 
         fun stop(context: Context) {
@@ -475,8 +493,16 @@ class IntercomForegroundService : Service() {
             isVideoCall = isVideoCallActive,
             isScreenSharing = isScreenSharingActive
         )
-        if (isScreenSharingActive) {
-            screenShareReadyDeferred?.complete(startedOk)
+        if (intent?.action == ACTION_START_SCREEN_SHARE) {
+            if (!startedOk) {
+                isScreenSharingActive = false
+            }
+            val reqId = intent.getLongExtra(EXTRA_SCREEN_SHARE_REQUEST_ID, -1L)
+            if (reqId > 0L && reqId == pendingScreenShareRequestId) {
+                screenShareReadyDeferred?.complete(startedOk)
+            } else if (reqId <= 0L) {
+                screenShareReadyDeferred?.complete(startedOk)
+            }
         }
         updateLocks(isStationArmed || isInCallActive || isScreenSharingActive)
 

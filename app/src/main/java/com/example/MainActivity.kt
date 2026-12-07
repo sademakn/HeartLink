@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.model.CallState
+import com.example.network.discovery.NetworkUtils
 import com.example.service.IntercomForegroundService
 import com.example.ui.HearthLinkRoot
 import com.example.ui.IntercomViewModel
@@ -159,6 +160,13 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_ACCEPT_INCOMING_CALL, false) == true) {
             intent.removeExtra(EXTRA_ACCEPT_INCOMING_CALL)
             (application as? HearthLinkApp)?.coordinator?.acceptIncomingCall()
+        }
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val uriStr = intent.data?.toString()
+            if (!uriStr.isNullOrBlank() && NetworkUtils.parseConnectInput(uriStr) != null) {
+                intent.data = null
+                (application as? HearthLinkApp)?.coordinator?.connectFromDeepLink(uriStr)
+            }
         }
     }
 

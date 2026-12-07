@@ -337,6 +337,8 @@ sealed class CallState {
         val isScreenSharing: Boolean = false,
         val isRemoteScreenSharing: Boolean = false,
         val isHandRaised: Boolean = false,
+        val isRemoteHandRaised: Boolean = false,
+        val isRemoteMicMuted: Boolean = false,
         val isGroup: Boolean = false,
         val groupId: String? = null,
         val groupName: String? = null,

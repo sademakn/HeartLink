@@ -23,6 +23,7 @@ import com.example.network.transfer.TransferProgress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -801,9 +802,6 @@ class ChatRepository(
                 val expectedSize = msg.mediaSizeBytes ?: 0L
                 val transferPort = msg.senderTransferPort ?: 0
                 val hasMedia = mediaType != "NONE" && !mediaId.isNullOrBlank()
-                val isLargeRemoteMedia = hasMedia &&
-                    expectedSize > ChatStorageManager.AUTO_CACHE_MEDIA_THRESHOLD_BYTES &&
-                    transferPort > 0
 
                 val baseEntity = ChatMessageEntity(
                     id = msgId,
@@ -819,11 +817,7 @@ class ChatRepository(
                     mediaFileName = msg.mediaFileName,
                     mediaMimeType = msg.mediaMimeType,
                     mediaSizeBytes = expectedSize,
-                    mediaStatus = when {
-                        !hasMedia -> "NONE"
-                        isLargeRemoteMedia -> "AVAILABLE_REMOTE"
-                        else -> "DOWNLOADING"
-                    },
+                    mediaStatus = if (hasMedia) "DOWNLOADING" else "NONE",
                     remoteHost = if (hasMedia) remoteIp else null,
                     remoteTransferPort = transferPort,
                     status = "DELIVERED",
@@ -832,20 +826,26 @@ class ChatRepository(
                 )
                 chatDao.upsertMessage(baseEntity)
 
-                if (hasMedia && mediaId != null && !isLargeRemoteMedia) {
-                    val fits = storageManager.ensureSpaceForMedia(expectedSize, myId.chatRetentionDays)
-                    if (!fits) {
-                        chatDao.upsertMessage(
-                            baseEntity.copy(mediaSizeBytes = 0L, mediaStatus = "REMOVED_STORAGE_LIMIT")
-                        )
-                        _feedback.tryEmit(
-                            ChatActionFeedback.StorageLimitBlocked(expectedSize, ChatStorageManager.MAX_STORAGE_BYTES)
-                        )
-                    } else {
+                if (hasMedia && mediaId != null) {
+                    scope.launch(Dispatchers.IO) {
+                        val fits = storageManager.ensureSpaceForMedia(expectedSize, myId.chatRetentionDays)
+                        if (!fits) {
+                            chatDao.upsertMessage(
+                                baseEntity.copy(mediaSizeBytes = 0L, mediaStatus = "REMOVED_STORAGE_LIMIT")
+                            )
+                            _feedback.tryEmit(
+                                ChatActionFeedback.StorageLimitBlocked(expectedSize, ChatStorageManager.MAX_STORAGE_BYTES)
+                            )
+                            storageManager.pruneExpiredAndEnforceCap(myId.chatRetentionDays)
+                            return@launch
+                        }
+
                         val ext = msg.mediaFileName?.substringAfterLast('.', "")?.ifBlank { "bin" } ?: "bin"
                         val destFile = storageManager.createTargetMediaFile(mediaId, ext)
-                        val downloadedViaParallel = if (transferPort > 0 && expectedSize > 0L && lanTransferEngine != null) {
-                            lanTransferEngine.downloadParallel(
+
+                        var downloaded = false
+                        if (transferPort > 0 && expectedSize > 0L && lanTransferEngine != null) {
+                            downloaded = lanTransferEngine.downloadParallel(
                                 messageId = msgId,
                                 host = remoteIp,
                                 port = transferPort,
@@ -853,17 +853,37 @@ class ChatRepository(
                                 totalBytes = expectedSize,
                                 openOutputStream = { destFile.outputStream() }
                             )
-                        } else {
-                            false
+                            if (!downloaded) {
+                                // Brief retry handles transient socket readiness on sender
+                                val stillDownloading = chatDao.getMessageById(msgId)?.mediaStatus == "DOWNLOADING"
+                                if (stillDownloading) {
+                                    delay(600L)
+                                    downloaded = lanTransferEngine.downloadParallel(
+                                        messageId = msgId,
+                                        host = remoteIp,
+                                        port = transferPort,
+                                        mediaId = mediaId,
+                                        totalBytes = expectedSize,
+                                        openOutputStream = { destFile.outputStream() }
+                                    )
+                                }
+                            }
                         }
-                        val downloaded = downloadedViaParallel || signalingEngine.downloadMedia(
-                            ip = remoteIp,
-                            port = remotePort,
-                            mediaId = mediaId,
-                            destFile = destFile,
-                            maxBytes = ChatStorageManager.MAX_SINGLE_MEDIA_BYTES
-                        )
-                        if (downloaded && destFile.exists()) {
+
+                        if (!downloaded && expectedSize <= ChatStorageManager.MAX_SINGLE_MEDIA_BYTES) {
+                            val stillDownloading = chatDao.getMessageById(msgId)?.mediaStatus == "DOWNLOADING"
+                            if (stillDownloading) {
+                                downloaded = signalingEngine.downloadMedia(
+                                    ip = remoteIp,
+                                    port = remotePort,
+                                    mediaId = mediaId,
+                                    destFile = destFile,
+                                    maxBytes = ChatStorageManager.MAX_SINGLE_MEDIA_BYTES
+                                )
+                            }
+                        }
+
+                        if (downloaded && destFile.exists() && destFile.length() > 0L) {
                             lanTransferEngine?.registerFileSource(mediaId, destFile)
                             chatDao.upsertMessage(
                                 baseEntity.copy(
@@ -874,15 +894,20 @@ class ChatRepository(
                             )
                         } else {
                             runCatching { destFile.delete() }
-                            chatDao.upsertMessage(
-                                baseEntity.copy(
-                                    mediaStatus = if (transferPort > 0) "AVAILABLE_REMOTE" else "FAILED"
+                            val current = chatDao.getMessageById(msgId)
+                            if (current?.mediaStatus == "DOWNLOADING") {
+                                chatDao.upsertMessage(
+                                    baseEntity.copy(
+                                        mediaStatus = if (transferPort > 0) "AVAILABLE_REMOTE" else "FAILED"
+                                    )
                                 )
-                            )
+                            }
                         }
+                        storageManager.pruneExpiredAndEnforceCap(myId.chatRetentionDays)
                     }
+                } else {
+                    storageManager.pruneExpiredAndEnforceCap(myId.chatRetentionDays)
                 }
-                storageManager.pruneExpiredAndEnforceCap(myId.chatRetentionDays)
             }
 
             SignalingType.CHAT_DELIVERED -> {

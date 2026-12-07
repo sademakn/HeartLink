@@ -10,6 +10,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import android.widget.Toast
 import com.example.babymonitor.CryDetectorEngine
 import com.example.babymonitor.MotionDetectorAnalyzer
 import com.example.babymonitor.SoothingAudioEngine
@@ -145,6 +146,8 @@ class CallCoordinator(
     private var incomingGroupHostPort: Int = SignalingEngine.SIGNALING_PORT
     private var incomingGroupEndpoints: List<GroupParticipantUi> = emptyList()
     private var groupAnnounceJob: Job? = null
+    private var disconnectGraceJob: Job? = null
+    private val isStartingScreenShare = java.util.concurrent.atomic.AtomicBoolean(false)
 
     val soothingAudio = SoothingAudioEngine()
 
@@ -219,6 +222,24 @@ class CallCoordinator(
             repository.nsdDiscovery.refreshDiscovery()
             repository.udpDiscovery.triggerBurst()
             repository.refreshHeartbeats()
+        }
+    }
+
+    fun connectFromDeepLink(rawUri: String, onCompleted: (Boolean, String?) -> Unit = { _, _ -> }) {
+        startLanStack()
+        val parsed = NetworkUtils.parseConnectInput(rawUri) ?: run {
+            onCompleted(false, null)
+            return
+        }
+        scope.launch {
+            val ok = runCatching {
+                repository.addOrVerifyManualIp(rawUri, parsed.nickname.orEmpty())
+            }.getOrDefault(false)
+            val display = parsed.nickname?.takeIf { it.isNotBlank() } ?: parsed.ip
+            showShortToast(
+                if (ok) "Connected to $display on LAN" else "Added $display (offline or unreachable on LAN)"
+            )
+            onCompleted(ok, display)
         }
     }
 
@@ -815,6 +836,7 @@ class CallCoordinator(
                         senderId = id.uuid,
                         senderName = id.nickname,
                         senderIp = NetworkUtils.getLocalLanIpAddress(),
+                        senderPort = repository.signalingEngine.activePort.value,
                         callId = incoming.callId
                     )
                 )
@@ -825,6 +847,8 @@ class CallCoordinator(
 
     fun endCall() {
         stopRingtone()
+        disconnectGraceJob?.cancel()
+        disconnectGraceJob = null
         groupAnnounceJob?.cancel()
         groupAnnounceJob = null
 
@@ -893,6 +917,7 @@ class CallCoordinator(
                         senderId = id.uuid,
                         senderName = id.nickname,
                         senderIp = NetworkUtils.getLocalLanIpAddress(),
+                        senderPort = repository.signalingEngine.activePort.value,
                         callId = callId
                     )
                 )
@@ -951,6 +976,7 @@ class CallCoordinator(
                     senderId = id.uuid,
                     senderName = id.nickname,
                     senderIp = NetworkUtils.getLocalLanIpAddress(),
+                    senderPort = repository.signalingEngine.activePort.value,
                     callId = activeCallId,
                     pttActive = talking
                 )
@@ -999,45 +1025,68 @@ class CallCoordinator(
 
     fun startScreenShare(permissionData: Intent) {
         val active = _callState.value as? CallState.Active ?: return
+        if (!isStartingScreenShare.compareAndSet(false, true)) return
         scope.launch {
-            val fgsReady = IntercomForegroundService.awaitScreenShareForegroundReady(context)
-            if (!fgsReady) {
-                Log.w(TAG, "MEDIA_PROJECTION foreground service unavailable; aborting screen share cleanly")
-                IntercomForegroundService.setScreenSharingForeground(context, false)
-                return@launch
-            }
-            val currentActive = _callState.value as? CallState.Active ?: return@launch
-            if (currentActive.callId != active.callId) {
-                IntercomForegroundService.setScreenSharingForeground(context, false)
-                return@launch
-            }
-            val started = if (currentActive.isGroup) {
-                groupWebRtcManager.startScreenShare(permissionData) {
-                    scope.launch { stopScreenShare() }
+            try {
+                val fgsReady = IntercomForegroundService.awaitScreenShareForegroundReady(context)
+                if (!fgsReady) {
+                    Log.w(TAG, "MEDIA_PROJECTION foreground service unavailable; aborting screen share cleanly")
+                    IntercomForegroundService.setScreenSharingForeground(context, false)
+                    showShortToast("Screen sharing permission/service could not start")
+                    return@launch
                 }
-            } else {
-                webRtcManager.startScreenShare(permissionData) {
-                    scope.launch { stopScreenShare() }
+                // Give ActivityManagerService a brief moment to commit the MEDIA_PROJECTION FGS type
+                delay(60L)
+                val currentActive = _callState.value as? CallState.Active
+                if (currentActive == null || currentActive.callId != active.callId) {
+                    IntercomForegroundService.setScreenSharingForeground(context, false)
+                    return@launch
                 }
-            }
-            if (started) {
-                if (currentActive.isGroup) {
-                    groupWebRtcManager.setSpeakerphoneOn(currentActive.isSpeakerOn)
-                    groupWebRtcManager.setMicMuted(currentActive.isMicMuted)
+                val started = if (currentActive.isGroup) {
+                    groupWebRtcManager.startScreenShare(permissionData) {
+                        scope.launch { stopScreenShare() }
+                    }
                 } else {
-                    webRtcManager.setSpeakerphoneOn(currentActive.isSpeakerOn)
-                    webRtcManager.setMicMuted(currentActive.isMicMuted)
+                    webRtcManager.startScreenShare(permissionData) {
+                        scope.launch { stopScreenShare() }
+                    }
                 }
-                val updated = (_callState.value as? CallState.Active)?.copy(isScreenSharing = true) ?: return@launch
-                _callState.value = updated
-                broadcastLocalCallParticipantState(updated)
-            } else {
-                IntercomForegroundService.setScreenSharingForeground(context, false)
+                if (started) {
+                    if (currentActive.isGroup) {
+                        groupWebRtcManager.setSpeakerphoneOn(currentActive.isSpeakerOn)
+                        groupWebRtcManager.setMicMuted(currentActive.isMicMuted)
+                    } else {
+                        webRtcManager.setSpeakerphoneOn(currentActive.isSpeakerOn)
+                        webRtcManager.setMicMuted(currentActive.isMicMuted)
+                    }
+                    val updated = (_callState.value as? CallState.Active)?.copy(isScreenSharing = true) ?: return@launch
+                    _callState.value = updated
+                    broadcastLocalCallParticipantState(updated)
+                } else {
+                    val errDetail = if (currentActive.isGroup) {
+                        groupWebRtcManager.lastScreenShareError
+                    } else {
+                        webRtcManager.lastScreenShareError
+                    }
+                    Log.e(TAG, "Screen share start failed: $errDetail")
+                    IntercomForegroundService.setScreenSharingForeground(context, false)
+                    val reasonSuffix = errDetail?.take(72)?.let { ": $it" } ?: ""
+                    showShortToast("Screen capture could not start$reasonSuffix")
+                }
+            } finally {
+                isStartingScreenShare.set(false)
             }
         }
     }
 
+    private fun showShortToast(message: String) {
+        runCatching {
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun stopScreenShare() {
+        isStartingScreenShare.set(false)
         val active = _callState.value as? CallState.Active
         val restoreCam = active?.let { it.isVideo && it.isCameraEnabled } ?: false
         if (active?.isGroup == true) {
@@ -1055,8 +1104,12 @@ class CallCoordinator(
 
     fun toggleRaiseHand() {
         val active = _callState.value as? CallState.Active ?: return
-        val updated = active.copy(isHandRaised = !active.isHandRaised)
+        val nextRaised = !active.isHandRaised
+        val updated = active.copy(isHandRaised = nextRaised)
         _callState.value = updated
+        if (nextRaised) {
+            appendCallReaction(identity.value.nickname, "✋")
+        }
         broadcastLocalCallParticipantState(updated)
     }
 
@@ -1070,6 +1123,7 @@ class CallCoordinator(
                 senderId = id.uuid,
                 senderName = id.nickname,
                 senderIp = NetworkUtils.getLocalLanIpAddress(),
+                senderPort = repository.signalingEngine.activePort.value,
                 callId = active.callId,
                 reactionEmoji = emoji
             )
@@ -1091,6 +1145,7 @@ class CallCoordinator(
                 senderId = id.uuid,
                 senderName = id.nickname,
                 senderIp = NetworkUtils.getLocalLanIpAddress(),
+                senderPort = repository.signalingEngine.activePort.value,
                 callId = active.callId,
                 chatText = clean
             )
@@ -1136,6 +1191,7 @@ class CallCoordinator(
                     senderId = id.uuid,
                     senderName = id.nickname,
                     senderIp = NetworkUtils.getLocalLanIpAddress(),
+                    senderPort = repository.signalingEngine.activePort.value,
                     callId = activeCallId,
                     commandType = commandType,
                     commandValue = commandValue
@@ -1176,6 +1232,7 @@ class CallCoordinator(
                     senderId = id.uuid,
                     senderName = id.nickname,
                     senderIp = myIp,
+                    senderPort = repository.signalingEngine.activePort.value,
                     senderRole = id.role.name
                 )
             )
@@ -1199,6 +1256,7 @@ class CallCoordinator(
                             senderId = id.uuid,
                             senderName = id.nickname,
                             senderIp = myIp,
+                            senderPort = repository.signalingEngine.activePort.value,
                             senderRole = id.role.name
                         )
                     )
@@ -1315,6 +1373,7 @@ class CallCoordinator(
                 senderId = id.uuid,
                 senderName = id.nickname,
                 senderIp = myIp,
+                senderPort = repository.signalingEngine.activePort.value,
                 senderRole = DeviceRole.BABY_STATION.name,
                 alertType = type.name,
                 confidence = confidence,
@@ -1370,19 +1429,20 @@ class CallCoordinator(
     private fun observeBabyTelemetryBroadcast() {
         scope.launch {
             while (true) {
-                delay(1200L)
-                if (_isBabyStationArmed.value) {
-                    val audio = cryDetector.telemetry.value
-                    tvCastServer.broadcastToBabyViewers(
-                        BabyPortalBroadcast(
-                            type = "TELEMETRY",
-                            motion = motionAnalyzer.motionLevel.value,
-                            db = audio.decibelsDb,
-                            label = audio.topLabel,
-                            armed = true
-                        )
-                    )
+                if (!_isBabyStationArmed.value) {
+                    _isBabyStationArmed.first { it }
                 }
+                val audio = cryDetector.telemetry.value
+                tvCastServer.broadcastToBabyViewers(
+                    BabyPortalBroadcast(
+                        type = "TELEMETRY",
+                        motion = motionAnalyzer.motionLevel.value,
+                        db = audio.decibelsDb,
+                        label = audio.topLabel,
+                        armed = true
+                    )
+                )
+                delay(1200L)
             }
         }
     }
@@ -1518,9 +1578,10 @@ class CallCoordinator(
     private fun observeSignaling() {
         scope.launch {
             repository.signalingEngine.incomingMessages.collect { packet ->
-                val msg = packet.message
-                val peerIp = msg.senderIp.takeIf { it.isNotBlank() && it != "0.0.0.0" } ?: packet.remoteHost
-                val peerPort = msg.senderPort.takeIf { it > 0 } ?: SignalingEngine.SIGNALING_PORT
+                try {
+                    val msg = packet.message
+                    val peerIp = msg.senderIp.takeIf { it.isNotBlank() && it != "0.0.0.0" } ?: packet.remoteHost
+                    val peerPort = msg.senderPort.takeIf { it > 0 } ?: SignalingEngine.SIGNALING_PORT
 
                 val senderRole = runCatching { DeviceRole.valueOf(msg.senderRole) }
                     .getOrDefault(DeviceRole.INTERCOM)
@@ -1659,6 +1720,9 @@ class CallCoordinator(
                         chatRepository.handleIncomingSignaling(msg, peerIp, peerPort)
                     }
                 }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Error handling signaling packet: ${t.message}", t)
+                }
             }
         }
     }
@@ -1676,6 +1740,7 @@ class CallCoordinator(
                         senderId = id.uuid,
                         senderName = id.nickname,
                         senderIp = NetworkUtils.getLocalLanIpAddress(),
+                        senderPort = repository.signalingEngine.activePort.value,
                         callId = callId
                     )
                 )
@@ -1744,6 +1809,7 @@ class CallCoordinator(
                     senderId = currentIdentity.uuid,
                     senderName = currentIdentity.nickname,
                     senderIp = NetworkUtils.getLocalLanIpAddress(),
+                    senderPort = repository.signalingEngine.activePort.value,
                     senderRole = DeviceRole.BABY_STATION.name,
                     callId = callId,
                     isVideo = true,
@@ -1757,6 +1823,8 @@ class CallCoordinator(
         val outgoing = _callState.value as? CallState.OutgoingRinging ?: return
         if (msg.callId != null && msg.callId != outgoing.callId) return
 
+        activePeerIp = peerIp
+        activePeerPort = peerPort
         val peer = outgoing.peer.copy(ipAddress = peerIp, port = peerPort, isOnline = true)
         _callState.value = CallState.Connecting(outgoing.callId, peer, outgoing.isVideo, outgoing.isBabyFeed)
 
@@ -1830,6 +1898,7 @@ class CallCoordinator(
                             senderId = id.uuid,
                             senderName = id.nickname,
                             senderIp = NetworkUtils.getLocalLanIpAddress(),
+                            senderPort = repository.signalingEngine.activePort.value,
                             callId = callId,
                             sdp = sdp
                         )
@@ -1852,6 +1921,7 @@ class CallCoordinator(
                             senderId = id.uuid,
                             senderName = id.nickname,
                             senderIp = NetworkUtils.getLocalLanIpAddress(),
+                            senderPort = repository.signalingEngine.activePort.value,
                             callId = callId,
                             sdp = sdp
                         )
@@ -1881,6 +1951,7 @@ class CallCoordinator(
                             senderId = id.uuid,
                             senderName = id.nickname,
                             senderIp = NetworkUtils.getLocalLanIpAddress(),
+                            senderPort = repository.signalingEngine.activePort.value,
                             callId = callId,
                             candidate = candidate.sdp,
                             sdpMid = candidate.sdpMid,
@@ -1891,6 +1962,8 @@ class CallCoordinator(
             }
 
             override fun onPeerConnectionConnected() {
+                disconnectGraceJob?.cancel()
+                disconnectGraceJob = null
                 scope.launch {
                     val connecting = _callState.value as? CallState.Connecting ?: return@launch
                     val bw = identity.value.bandwidthMode
@@ -1910,9 +1983,26 @@ class CallCoordinator(
             }
 
             override fun onPeerConnectionDisconnected(reason: String) {
-                Log.d(TAG, "WebRTC disconnected: $reason")
+                Log.d(TAG, "WebRTC connection change: $reason")
+                if (reason == "DISCONNECTED") {
+                    // Grace period avoids tearing down calls during renegotiation / screen share / transient LAN hiccup
+                    disconnectGraceJob?.cancel()
+                    disconnectGraceJob = scope.launch {
+                        delay(4_500L)
+                        val cur = _callState.value
+                        val matches = (cur as? CallState.Active)?.callId == callId ||
+                            (cur as? CallState.Connecting)?.callId == callId
+                        if (matches) {
+                            endCall()
+                        }
+                    }
+                    return
+                }
                 scope.launch {
-                    if (_callState.value is CallState.Active || _callState.value is CallState.Connecting) {
+                    val cur = _callState.value
+                    val matches = (cur as? CallState.Active)?.callId == callId ||
+                        (cur as? CallState.Connecting)?.callId == callId
+                    if (matches) {
                         endCall()
                     }
                 }
@@ -2091,25 +2181,39 @@ class CallCoordinator(
         val active = _callState.value as? CallState.Active ?: return
         if (active.callId != msg.callId) return
         if (active.isGroup) {
+            var handNewlyRaised = false
             val updatedParticipants = active.participants.map { p ->
                 if (p.peerId == msg.senderId) {
+                    val nextHand = msg.isHandRaised ?: p.isHandRaised
+                    if (!p.isHandRaised && nextHand) {
+                        handNewlyRaised = true
+                    }
                     p.copy(
                         isMicMuted = msg.isMicMuted ?: p.isMicMuted,
                         isCameraEnabled = msg.isCameraEnabled ?: p.isCameraEnabled,
                         isScreenSharing = msg.isScreenSharing ?: p.isScreenSharing,
-                        isHandRaised = msg.isHandRaised ?: p.isHandRaised
+                        isHandRaised = nextHand
                     )
                 } else {
                     p
                 }
+            }
+            if (handNewlyRaised) {
+                appendCallReaction(msg.senderName, "✋")
             }
             _callState.value = active.copy(
                 participants = updatedParticipants,
                 isRemoteScreenSharing = updatedParticipants.any { it.isScreenSharing }
             )
         } else {
+            val nextRemoteHand = msg.isHandRaised ?: active.isRemoteHandRaised
+            if (!active.isRemoteHandRaised && nextRemoteHand) {
+                appendCallReaction(msg.senderName.ifBlank { active.peer.nickname }, "✋")
+            }
             _callState.value = active.copy(
-                isRemoteScreenSharing = msg.isScreenSharing ?: active.isRemoteScreenSharing
+                isRemoteScreenSharing = msg.isScreenSharing ?: active.isRemoteScreenSharing,
+                isRemoteHandRaised = nextRemoteHand,
+                isRemoteMicMuted = msg.isMicMuted ?: active.isRemoteMicMuted
             )
         }
     }
@@ -2270,6 +2374,7 @@ class CallCoordinator(
                 senderId = id.uuid,
                 senderName = id.nickname,
                 senderIp = NetworkUtils.getLocalLanIpAddress(),
+                senderPort = repository.signalingEngine.activePort.value,
                 callId = active.callId,
                 isMicMuted = active.isMicMuted,
                 isCameraEnabled = active.isCameraEnabled,
@@ -2398,6 +2503,9 @@ class CallCoordinator(
                     is CallState.Connecting -> st.groupName ?: st.peer.nickname
                     is CallState.Active -> st.groupName ?: st.peer.nickname
                     else -> ""
+                }
+                if (isStartingScreenShare.get() && !isSharing) {
+                    return@collect
                 }
                 if (inCall != wasInCall || (inCall && (isVideo != prevVideo || isSharing != prevSharing || isMuted != prevMuted || peerName != prevName))) {
                     wasInCall = inCall

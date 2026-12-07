@@ -6,6 +6,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -21,7 +22,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,14 +34,18 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -56,6 +63,7 @@ import androidx.compose.material.icons.filled.AddReaction
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Done
@@ -73,6 +81,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -101,6 +110,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -113,9 +123,11 @@ import com.example.core.model.ChatMessageEntity
 import com.example.core.model.PeerDevice
 import com.example.data.local.MediaExportHelper
 import com.example.network.transfer.TransferProgress
+import com.example.ui.components.LiquidAmbientBackdrop
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.MonogramGlassAvatar
 import com.example.ui.components.PulseStatusDot
+import com.example.ui.components.copyToClipboard
 import com.example.ui.components.liquidSpecularBorder
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.StatusOnline
@@ -197,10 +209,18 @@ fun ChatThreadScreen(
     var playingMessageId by remember { mutableStateOf<String?>(null) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
 
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+
     LaunchedEffect(thread.threadId, messages.size, messages.lastOrNull()?.id) {
         onMarkRead()
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0 && messages.isNotEmpty()) {
+            listState.scrollToItem(messages.lastIndex)
         }
     }
 
@@ -300,9 +320,14 @@ fun ChatThreadScreen(
         }
     }
 
-    Column(
+    LiquidAmbientBackdrop(
         modifier = modifier.fillMaxSize()
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
         // Telegram 2026 Floating Liquid Glass Top Header
         LiquidGlassSurface(
             shape = RoundedCornerShape(22.dp),
@@ -494,14 +519,14 @@ fun ChatThreadScreen(
             }
         }
 
-        // Messages List (Telegram 2026 airy spacing + spring item placement)
+        // Messages List (Telegram 2026 bottom-anchored spacing + spring item placement)
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.Bottom)
         ) {
             items(messages, key = { it.id }) { msg ->
                 val isMine = msg.senderId == myDeviceId
@@ -527,6 +552,25 @@ fun ChatThreadScreen(
                     },
                     onReply = {
                         replyTarget = msg
+                        activeActionMessageId = null
+                    },
+                    onCopy = {
+                        val copyText = msg.text.ifBlank { msg.mediaFileName.orEmpty() }
+                        if (copyText.isNotBlank()) {
+                            copyToClipboard(context, copyText)
+                            Toast.makeText(context, strings.messageCopiedToast, Toast.LENGTH_SHORT).show()
+                        }
+                        activeActionMessageId = null
+                    },
+                    onShare = {
+                        val mediaPath = if (msg.mediaStatus == "READY") msg.mediaLocalPath else null
+                        onSuppressAutoPip()
+                        MediaExportHelper.shareMessageContent(
+                            context = context,
+                            text = msg.text,
+                            mediaPathOrUri = mediaPath,
+                            mimeType = msg.mediaMimeType
+                        )
                         activeActionMessageId = null
                     },
                     onRemoveMedia = {
@@ -819,6 +863,7 @@ fun ChatThreadScreen(
                 }
             }
         }
+        }
     }
 
     // Expanded Categorized 64-Emoji Reaction Picker Dialog
@@ -876,7 +921,7 @@ fun ChatThreadScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ChatMessageBubbleItem(
     msg: ChatMessageEntity,
@@ -890,6 +935,8 @@ private fun ChatMessageBubbleItem(
     onReact: (String) -> Unit,
     onOpenMoreEmojis: () -> Unit,
     onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
     onRemoveMedia: () -> Unit,
     onSaveToGallery: () -> Unit,
     onSaveAs: (isRemote: Boolean) -> Unit,
@@ -909,6 +956,8 @@ private fun ChatMessageBubbleItem(
             .groupingBy { it }
             .eachCount()
     }
+    val canCopy = msg.text.isNotBlank() || !msg.mediaFileName.isNullOrBlank()
+    val canShare = msg.text.isNotBlank() || (msg.mediaStatus == "READY" && !msg.mediaLocalPath.isNullOrBlank())
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -943,7 +992,7 @@ private fun ChatMessageBubbleItem(
                     IconButton(
                         onClick = onOpenMoreEmojis,
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(32.dp)
                             .testTag("chat_more_emojis_${msg.id}")
                     ) {
                         Icon(
@@ -952,12 +1001,40 @@ private fun ChatMessageBubbleItem(
                             modifier = Modifier.size(16.dp)
                         )
                     }
-                    IconButton(onClick = onReply, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onReply, modifier = Modifier.size(32.dp)) {
                         Icon(
                             Icons.AutoMirrored.Filled.Reply,
                             contentDescription = strings.replyingToLabel,
                             modifier = Modifier.size(16.dp)
                         )
+                    }
+                    if (canCopy) {
+                        IconButton(
+                            onClick = onCopy,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("chat_copy_${msg.id}")
+                        ) {
+                            Icon(
+                                Icons.Default.ContentCopy,
+                                contentDescription = strings.copyBtn,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    if (canShare) {
+                        IconButton(
+                            onClick = onShare,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("chat_share_${msg.id}")
+                        ) {
+                            Icon(
+                                Icons.Default.Share,
+                                contentDescription = strings.shareBtn,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -965,9 +1042,9 @@ private fun ChatMessageBubbleItem(
 
         Surface(
             color = if (isMine) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f)
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.97f)
             } else {
-                MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.97f)
             },
             border = liquidSpecularBorder(
                 accentColor = if (isMine) MaterialTheme.colorScheme.primary else null,
@@ -982,7 +1059,10 @@ private fun ChatMessageBubbleItem(
             shadowElevation = 1.dp,
             modifier = Modifier
                 .widthIn(max = 320.dp)
-                .clickable(onClick = onToggleActions)
+                .combinedClickable(
+                    onClick = onToggleActions,
+                    onLongClick = onToggleActions
+                )
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),

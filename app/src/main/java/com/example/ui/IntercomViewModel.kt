@@ -174,10 +174,13 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun rotatePortalToken() = coordinator.rotatePortalToken()
 
     fun getDirectConnectLink(): String {
+        val ip = localIp.value
+        if (!NetworkUtils.isValidIpv4(ip)) return ""
         val id = identity.value
-        return NetworkUtils.buildPeerConnectLink(
-            ip = localIp.value,
-            port = activeSignalingPort.value,
+        return NetworkUtils.buildShareableHttpConnectLink(
+            ip = ip,
+            httpPort = activeHttpPort.value,
+            signalingPort = activeSignalingPort.value,
             deviceId = id.uuid,
             nickname = id.nickname
         )

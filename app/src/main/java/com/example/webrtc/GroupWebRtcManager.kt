@@ -2,13 +2,9 @@ package com.example.webrtc
 
 import android.content.Context
 import android.content.Intent
-import android.media.projection.MediaProjection
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.DisplayMetrics
 import android.util.Log
-import android.view.WindowManager
 import com.example.core.model.BandwidthMode
 import com.example.core.model.VideoFilterMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,11 +19,11 @@ import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
-import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -61,6 +57,7 @@ class GroupWebRtcManager(
         val peerConnection: PeerConnection,
         var videoSender: RtpSender? = null,
         var hasRemoteDescription: Boolean = false,
+        var pendingRenegotiation: Boolean = false,
         val pendingIce: MutableList<IceCandidate> = mutableListOf()
     )
 
@@ -76,15 +73,20 @@ class GroupWebRtcManager(
     private var cameraVideoTrack: VideoTrack? = null
     private var videoProcessor: LanVideoProcessor? = null
 
-    private var screenCapturer: ScreenCapturerAndroid? = null
+    private var screenCapturer: LanScreenCapturer? = null
     private var screenTextureHelper: SurfaceTextureHelper? = null
     private var screenVideoSource: VideoSource? = null
     private var screenVideoTrack: VideoTrack? = null
+    @Volatile
+    var lastScreenShareError: String? = null
+        private set
 
     private var currentBandwidthMode = BandwidthMode.BALANCED_480P
     private var isFrontCamera = true
     @Volatile
     private var isSessionActive = false
+    @Volatile
+    private var cameraPausedForScreenShare = false
     private var isSpeakerRouting = true
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -202,7 +204,18 @@ class GroupWebRtcManager(
                 }
             }
 
-            override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
+            override fun onSignalingChange(state: PeerConnection.SignalingState?) {
+                val sess = sessions[peerId]
+                if (state == PeerConnection.SignalingState.STABLE &&
+                    sess?.pendingRenegotiation == true &&
+                    isSessionActive
+                ) {
+                    sess.pendingRenegotiation = false
+                    mainHandler.post {
+                        if (isSessionActive) sendOfferToPeer(peerId)
+                    }
+                }
+            }
             override fun onIceConnectionChange(p0: PeerConnection.IceConnectionState?) {}
             override fun onIceConnectionReceivingChange(p0: Boolean) {}
             override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
@@ -227,8 +240,24 @@ class GroupWebRtcManager(
         }
     }
 
+    private fun requestGroupPeerRenegotiation(peerId: String, session: PeerSession) {
+        if (!isSessionActive) return
+        if (session.peerConnection.signalingState() == PeerConnection.SignalingState.STABLE) {
+            session.pendingRenegotiation = false
+            sendOfferToPeer(peerId)
+        } else {
+            session.pendingRenegotiation = true
+        }
+    }
+
     private fun sendOfferToPeer(peerId: String) {
-        val pc = sessions[peerId]?.peerConnection ?: return
+        val session = sessions[peerId] ?: return
+        val pc = session.peerConnection
+        if (pc.signalingState() != PeerConnection.SignalingState.STABLE) {
+            Log.w(TAG, "Deferring sendOfferToPeer($peerId) while signalingState=${pc.signalingState()}")
+            session.pendingRenegotiation = true
+            return
+        }
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
@@ -296,7 +325,11 @@ class GroupWebRtcManager(
         _remoteVideoTracks.update { it - peerId }
         _connectedPeerIds.update { it - peerId }
         runCatching { session?.peerConnection?.close() }
-        runCatching { session?.peerConnection?.dispose() }
+        if (session != null) {
+            mainHandler.postDelayed({
+                runCatching { session.peerConnection.dispose() }
+            }, 350L)
+        }
     }
 
     fun setMicMuted(muted: Boolean) {
@@ -348,72 +381,183 @@ class GroupWebRtcManager(
     }
 
     private val screenShareLock = Any()
+    private val screenShareGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun attachOrReplaceGroupVideoTrack(
+        peerId: String,
+        session: PeerSession,
+        track: VideoTrack
+    ): Boolean {
+        val pc = session.peerConnection
+        val existingSender = session.videoSender
+        val senderValid = existingSender != null && runCatching {
+            pc.senders.any { it == existingSender } && existingSender.id().isNotBlank()
+        }.getOrDefault(false)
+
+        if (senderValid && existingSender != null) {
+            val transceiver = runCatching {
+                pc.transceivers.firstOrNull { !it.isStopped && it.sender == existingSender }
+            }.getOrNull()
+            var dirChanged = false
+            if (transceiver != null) {
+                val dir = transceiver.direction
+                if (dir != RtpTransceiver.RtpTransceiverDirection.SEND_RECV &&
+                    dir != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                ) {
+                    runCatching {
+                        transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                        dirChanged = true
+                    }
+                }
+            }
+            val replaced = runCatching { existingSender.setTrack(track, false) }.getOrDefault(false)
+            if (replaced) {
+                if (dirChanged) {
+                    requestGroupPeerRenegotiation(peerId, session)
+                }
+                return true
+            }
+        }
+
+        val videoTransceiver = runCatching {
+            pc.transceivers.firstOrNull {
+                !it.isStopped && it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+            }
+        }.getOrNull()
+        if (videoTransceiver != null) {
+            var dirChanged = false
+            val dir = videoTransceiver.direction
+            if (dir != RtpTransceiver.RtpTransceiverDirection.SEND_RECV &&
+                dir != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+            ) {
+                runCatching {
+                    videoTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    dirChanged = true
+                }
+            }
+            val swapped = runCatching { videoTransceiver.sender.setTrack(track, false) }.getOrDefault(false)
+            if (swapped) {
+                session.videoSender = videoTransceiver.sender
+                applyBandwidthToSender(pc, session.videoSender, currentBandwidthMode)
+                if (dirChanged || !senderValid) {
+                    requestGroupPeerRenegotiation(peerId, session)
+                }
+                return true
+            }
+        }
+
+        if (existingSender != null) {
+            runCatching { pc.removeTrack(existingSender) }
+        }
+        val streamIds = listOf("hearthlink_group")
+        val addedSender = runCatching { pc.addTrack(track, streamIds) }.getOrNull()
+            ?: runCatching {
+                pc.addTransceiver(
+                    track,
+                    RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, streamIds)
+                ).sender
+            }.getOrNull()
+        if (addedSender != null) {
+            session.videoSender = addedSender
+            applyBandwidthToSender(pc, addedSender, currentBandwidthMode)
+            requestGroupPeerRenegotiation(peerId, session)
+            return true
+        }
+        return false
+    }
 
     fun startScreenShare(
         permissionData: Intent,
         onStoppedBySystem: () -> Unit
     ): Boolean = synchronized(screenShareLock) {
-        if (!isSessionActive) return false
-        val pcFactory = baseManager.getOrInitFactory() ?: return false
+        lastScreenShareError = null
+        if (!isSessionActive) {
+            lastScreenShareError = "Group session is not active"
+            return false
+        }
+        val pcFactory = baseManager.getOrInitFactory() ?: run {
+            lastScreenShareError = "PeerConnectionFactory not initialized"
+            return false
+        }
         stopScreenShare(restoreCamera = false)
 
+        val camCap = cameraCapturer
+        if (camCap != null && !cameraPausedForScreenShare) {
+            runCatching { camCap.stopCapture() }
+            cameraPausedForScreenShare = true
+        }
+
+        val gen = screenShareGeneration.incrementAndGet()
         val (capW, capH) = computeScreenShareDimensions()
         val stopNotified = java.util.concurrent.atomic.AtomicBoolean(false)
         var helper: SurfaceTextureHelper? = null
         var source: VideoSource? = null
-        var capturer: ScreenCapturerAndroid? = null
+        var capturer: LanScreenCapturer? = null
+        var createdTrack: VideoTrack? = null
 
         return runCatching {
             val texHelper = SurfaceTextureHelper.create("HearthGroupScreen", baseManager.eglBase.eglBaseContext)
+                ?: throw IllegalStateException("SurfaceTextureHelper creation failed")
             helper = texHelper
             val vidSource = pcFactory.createVideoSource(true)
             source = vidSource
-            val cap = ScreenCapturerAndroid(
-                permissionData,
-                object : MediaProjection.Callback() {
-                    override fun onStop() {
-                        if (stopNotified.compareAndSet(false, true)) {
-                            onStoppedBySystem()
-                        }
+            val cap = LanScreenCapturer(
+                context = context,
+                permissionData = permissionData,
+                onStoppedBySystem = {
+                    if (screenShareGeneration.get() == gen && stopNotified.compareAndSet(false, true)) {
+                        mainHandler.post { onStoppedBySystem() }
                     }
                 }
             )
             capturer = cap
-            cap.initialize(texHelper, context.applicationContext, vidSource.capturerObserver)
-            cap.startCapture(capW, capH, 15)
+            cap.start(texHelper, vidSource.capturerObserver, capW, capH)
             val track = pcFactory.createVideoTrack("hearthlink_group_screen", vidSource).apply {
                 setEnabled(true)
             }
+            createdTrack = track
+
+            var anyFailure = false
+            sessions.forEach { (peerId, session) ->
+                if (!attachOrReplaceGroupVideoTrack(peerId, session, track)) {
+                    anyFailure = true
+                }
+            }
+            if (sessions.isNotEmpty() && anyFailure && sessions.values.all { it.videoSender == null }) {
+                throw IllegalStateException("Unable to bind group screen track to peer senders")
+            }
+
             screenCapturer = cap
             screenTextureHelper = texHelper
             screenVideoSource = vidSource
             screenVideoTrack = track
-
-            sessions.forEach { (peerId, session) ->
-                val sender = session.videoSender
-                if (sender != null) {
-                    sender.setTrack(track, false)
-                } else {
-                    session.videoSender = session.peerConnection.addTrack(track, listOf("hearthlink_group"))
-                    applyBandwidthToSender(session.peerConnection, session.videoSender, currentBandwidthMode)
-                    sendOfferToPeer(peerId)
-                }
-            }
             _localVideoTrack.value = track
             _isScreenSharing.value = true
             baseManager.setAudioModeForCall(isSpeakerRouting)
             true
         }.getOrElse { err ->
+            lastScreenShareError = err.message ?: err.javaClass.simpleName
             Log.e(TAG, "Group screen share failed: ${err.message}", err)
-            runCatching { capturer?.stopCapture() }
-            runCatching { capturer?.dispose() }
-            runCatching { helper?.dispose() }
+            runCatching { capturer?.stop() }
+            runCatching { createdTrack?.dispose() }
             runCatching { source?.dispose() }
+            runCatching { helper?.dispose() }
+            if (cameraPausedForScreenShare && isSessionActive) {
+                runCatching {
+                    cameraCapturer?.startCapture(
+                        currentBandwidthMode.width,
+                        currentBandwidthMode.height,
+                        currentBandwidthMode.fps
+                    )
+                }
+                cameraPausedForScreenShare = false
+            }
             false
         }
     }
 
     fun stopScreenShare(restoreCamera: Boolean = true, immediateDispose: Boolean = false) = synchronized(screenShareLock) {
+        screenShareGeneration.incrementAndGet()
         val hadScreen = _isScreenSharing.value || screenCapturer != null || screenVideoTrack != null
         _isScreenSharing.value = false
 
@@ -430,24 +574,42 @@ class GroupWebRtcManager(
         if (hadScreen) {
             val camTrack = cameraVideoTrack
             val restore = restoreCamera && camTrack != null && isSessionActive
-            _localVideoTrack.value = if (restore) camTrack else null
-            sessions.values.forEach { session ->
+            if (restore && cameraPausedForScreenShare) {
                 runCatching {
-                    if (restore) {
-                        session.videoSender?.setTrack(camTrack, false)
+                    cameraCapturer?.startCapture(
+                        currentBandwidthMode.width,
+                        currentBandwidthMode.height,
+                        currentBandwidthMode.fps
+                    )
+                }
+                cameraPausedForScreenShare = false
+            }
+            _localVideoTrack.value = if (restore) camTrack else null
+            sessions.forEach { (peerId, session) ->
+                runCatching {
+                    if (restore && camTrack != null) {
+                        attachOrReplaceGroupVideoTrack(peerId, session, camTrack)
                     } else {
                         session.videoSender?.setTrack(null, false)
                     }
                 }
             }
+        } else if (restoreCamera && cameraPausedForScreenShare && isSessionActive) {
+            runCatching {
+                cameraCapturer?.startCapture(
+                    currentBandwidthMode.width,
+                    currentBandwidthMode.height,
+                    currentBandwidthMode.fps
+                )
+            }
+            cameraPausedForScreenShare = false
         }
 
-        runCatching { oldCapturer?.stopCapture() }
-        runCatching { oldCapturer?.dispose() }
+        runCatching { oldCapturer?.stop() }
         if (immediateDispose) {
-            runCatching { oldHelper?.dispose() }
             runCatching { oldTrack?.dispose() }
             runCatching { oldSource?.dispose() }
+            runCatching { oldHelper?.dispose() }
         } else if (oldHelper != null || oldTrack != null || oldSource != null) {
             mainHandler.postDelayed({
                 runCatching { oldTrack?.dispose() }
@@ -462,34 +624,47 @@ class GroupWebRtcManager(
 
     fun stopAll() {
         isSessionActive = false
-        stopScreenShare(restoreCamera = false, immediateDispose = true)
+        cameraPausedForScreenShare = false
         _localVideoTrack.value = null
         _remoteVideoTracks.value = emptyMap()
         _connectedPeerIds.value = emptySet()
+        stopScreenShare(restoreCamera = false, immediateDispose = false)
 
-        sessions.values.forEach { session ->
-            runCatching { session.peerConnection.close() }
-            runCatching { session.peerConnection.dispose() }
-        }
+        val oldSessions = sessions.values.toList()
         sessions.clear()
+        oldSessions.forEach { session ->
+            runCatching { session.peerConnection.close() }
+        }
 
-        runCatching { cameraCapturer?.stopCapture() }
-        runCatching { cameraCapturer?.dispose() }
+        val oldCamCap = cameraCapturer
+        val oldCamHelper = cameraTextureHelper
+        val oldCamTrack = cameraVideoTrack
+        val oldCamSource = cameraVideoSource
+        val oldAudioTrack = localAudioTrack
+        val oldAudioSource = localAudioSource
+
         cameraCapturer = null
-        runCatching { cameraTextureHelper?.dispose() }
         cameraTextureHelper = null
-        runCatching { cameraVideoTrack?.dispose() }
         cameraVideoTrack = null
-        runCatching { cameraVideoSource?.dispose() }
         cameraVideoSource = null
         videoProcessor = null
-
-        runCatching { localAudioTrack?.dispose() }
         localAudioTrack = null
-        runCatching { localAudioSource?.dispose() }
         localAudioSource = null
 
+        runCatching { oldCamCap?.stopCapture() }
         baseManager.resetAudioMode()
+
+        mainHandler.postDelayed({
+            oldSessions.forEach { session ->
+                runCatching { session.peerConnection.dispose() }
+            }
+            runCatching { oldCamCap?.dispose() }
+            runCatching { oldCamTrack?.dispose() }
+            runCatching { oldCamSource?.dispose() }
+            runCatching { oldCamHelper?.dispose() }
+            runCatching { oldAudioTrack?.dispose() }
+            runCatching { oldAudioSource?.dispose() }
+        }, 350L)
     }
 
     private fun applyBandwidthToSender(pc: PeerConnection, sender: RtpSender?, mode: BandwidthMode) {
@@ -508,21 +683,7 @@ class GroupWebRtcManager(
     }
 
     private fun computeScreenShareDimensions(): Pair<Int, Int> {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val rawW: Int
-        val rawH: Int
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.maximumWindowMetrics.bounds
-            rawW = bounds.width().coerceAtLeast(320)
-            rawH = bounds.height().coerceAtLeast(480)
-        } else {
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay?.getRealMetrics(dm)
-            rawW = dm.widthPixels.coerceAtLeast(320)
-            rawH = dm.heightPixels.coerceAtLeast(480)
-        }
-        return baseManager.alignScreenShareDimensions(rawW, rawH)
+        return LanScreenCapturer.computeSafeDimensions(context)
     }
 
     private open class SimpleSdpObserver : SdpObserver {

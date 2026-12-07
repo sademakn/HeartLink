@@ -18,6 +18,10 @@ class MotionDetectorAnalyzer(
     private val onMotionDetected: (Float) -> Unit
 ) : ImageAnalysis.Analyzer {
 
+    companion object {
+        private const val MIN_ANALYSIS_INTERVAL_MS = 400L
+    }
+
     @Volatile
     var sensitivity: Float = 0.55f // 0.1 (low) .. 1.0 (high)
 
@@ -28,8 +32,10 @@ class MotionDetectorAnalyzer(
     var roiFocusCenter: Boolean = false
 
     private var previousSample: IntArray? = null
+    private var reusableCurrentSample: IntArray? = null
     private var previousMean: Int = 128
     private var lastTriggerAt: Long = 0L
+    private var lastAnalyzedAt: Long = 0L
 
     // Reusable 16-cell spatial heatmap buffer
     private val cellChanged = IntArray(16)
@@ -47,6 +53,10 @@ class MotionDetectorAnalyzer(
 
     override fun analyze(image: ImageProxy) {
         try {
+            val now = System.currentTimeMillis()
+            if (now - lastAnalyzedAt < MIN_ANALYSIS_INTERVAL_MS) return
+            lastAnalyzedAt = now
+
             val yPlane = image.planes.firstOrNull() ?: return
             val buffer = yPlane.buffer
             val rowStride = yPlane.rowStride
@@ -60,7 +70,7 @@ class MotionDetectorAnalyzer(
             val totalSamples = cols * rows
             if (totalSamples <= 0) return
 
-            val current = IntArray(totalSamples)
+            val current = reusableCurrentSample?.takeIf { it.size == totalSamples } ?: IntArray(totalSamples)
             var idx = 0
             var lumaSum = 0L
             val limit = buffer.limit()
@@ -79,6 +89,8 @@ class MotionDetectorAnalyzer(
 
             val prev = previousSample
             val meanPrev = previousMean
+            // Ping-pong reuse between previousSample and reusableCurrentSample
+            reusableCurrentSample = prev
             previousSample = current
             previousMean = meanCur
             if (prev == null || prev.size != current.size || cols < 4 || rows < 4) return
@@ -134,7 +146,6 @@ class MotionDetectorAnalyzer(
             val normalizedScore = (changedRatio / triggerRatio).coerceIn(0f, 1.5f)
             _motionLevel.value = normalizedScore.coerceAtMost(1f)
 
-            val now = System.currentTimeMillis()
             if (changedRatio >= triggerRatio && now - lastTriggerAt >= cooldownMs) {
                 lastTriggerAt = now
                 onMotionDetected(changedRatio.coerceIn(0f, 1f))
@@ -146,6 +157,8 @@ class MotionDetectorAnalyzer(
 
     fun reset() {
         previousSample = null
+        reusableCurrentSample = null
+        lastAnalyzedAt = 0L
         smoothedHeatmap.fill(0f)
         _motionLevel.value = 0f
         _motionHeatmap.value = List(16) { 0f }

@@ -131,6 +131,14 @@ fun BabyMonitorParentScreen(
             }
         }
 
+        item(key = "nursery_overview_header") {
+            Text(
+                text = strings.sectionNurseryOverview,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
         item(key = "nursery_insights") {
             val cryCount = remember(alerts) { alerts.count { it.alertType == AlertType.BABY_CRY.name } }
             val coughOrSoundCount = remember(alerts) {
@@ -357,7 +365,8 @@ fun BabyMonitorParentScreen(
             ) {
                 Text(
                     text = strings.alertLogTitle,
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
                 if (alerts.isNotEmpty()) {
                     TextButton(onClick = onClearAlerts) {

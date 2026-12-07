@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
@@ -71,9 +72,9 @@ fun LiquidAmbientBackdrop(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val isDark = isDarkSurfaceTheme()
-    val primaryGlow = colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.11f)
-    val secondaryGlow = colorScheme.secondary.copy(alpha = if (isDark) 0.13f else 0.09f)
-    val tertiaryGlow = colorScheme.tertiary.copy(alpha = if (isDark) 0.10f else 0.07f)
+    val primaryGlow = colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.12f)
+    val secondaryGlow = colorScheme.secondary.copy(alpha = if (isDark) 0.12f else 0.08f)
+    val tertiaryGlow = colorScheme.tertiary.copy(alpha = if (isDark) 0.09f else 0.06f)
 
     Box(
         modifier = modifier
@@ -120,19 +121,19 @@ fun liquidSpecularBorder(
     highlighted: Boolean = false
 ): BorderStroke {
     val topCatch = when {
-        highlighted && accentColor != null -> accentColor.copy(alpha = if (isDarkGlass) 0.65f else 0.72f)
-        isDarkGlass -> Color.White.copy(alpha = 0.22f)
-        else -> Color.White.copy(alpha = 0.88f)
+        highlighted && accentColor != null -> accentColor.copy(alpha = if (isDarkGlass) 0.82f else 0.85f)
+        isDarkGlass -> Color.White.copy(alpha = 0.34f)
+        else -> Color.White.copy(alpha = 0.98f)
     }
-    val midStop = accentColor?.copy(alpha = if (highlighted) 0.28f else 0.10f)
-        ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDarkGlass) 0.28f else 0.45f)
+    val midStop = accentColor?.copy(alpha = if (highlighted) 0.42f else 0.22f)
+        ?: MaterialTheme.colorScheme.outline.copy(alpha = if (isDarkGlass) 0.65f else 0.62f)
     val bottomEdge = if (isDarkGlass) {
-        Color.White.copy(alpha = 0.06f)
+        Color.White.copy(alpha = 0.14f)
     } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.26f)
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
     }
     return BorderStroke(
-        width = if (highlighted) 1.35.dp else 1.dp,
+        width = if (highlighted) 1.5.dp else 1.1.dp,
         brush = Brush.linearGradient(listOf(topCatch, midStop, bottomEdge))
     )
 }
@@ -162,21 +163,28 @@ fun LiquidGlassSurface(
         label = "liquid_press_scale"
     )
 
-    val baseFill = when {
-        darkOverlayMode -> Color(0xFF10131A).copy(alpha = 0.74f)
-        highlighted && accentColor != null -> accentColor.copy(alpha = if (isDark) 0.16f else 0.12f)
-        isDark -> colorScheme.surface.copy(alpha = 0.76f)
-        else -> colorScheme.surface.copy(alpha = 0.86f)
+    val elevatedCardBase = if (darkOverlayMode) {
+        Color(0xFF0E1525).copy(alpha = 0.90f)
+    } else if (isDark) {
+        colorScheme.surface.copy(alpha = 0.96f)
+    } else {
+        colorScheme.surface.copy(alpha = 0.98f)
+    }
+
+    val baseFill = if (highlighted && accentColor != null) {
+        accentColor.copy(alpha = if (isDark) 0.24f else 0.13f).compositeOver(elevatedCardBase)
+    } else {
+        elevatedCardBase
     }
 
     val sheenBrush = remember(isDark, accentColor, highlighted, darkOverlayMode) {
         val topSheen = if (darkOverlayMode || isDark) {
-            Color.White.copy(alpha = 0.075f)
+            Color.White.copy(alpha = 0.09f)
         } else {
-            Color.White.copy(alpha = 0.48f)
+            Color.White.copy(alpha = 0.65f)
         }
         val midTint = if (highlighted && accentColor != null) {
-            accentColor.copy(alpha = if (isDark) 0.06f else 0.05f)
+            accentColor.copy(alpha = if (isDark) 0.07f else 0.04f)
         } else {
             Color.Transparent
         }
@@ -246,7 +254,8 @@ fun PulseStatusDot(
     activeColor: Color,
     inactiveColor: Color,
     modifier: Modifier = Modifier,
-    size: Dp = 8.dp
+    size: Dp = 8.dp,
+    animate: Boolean = false
 ) {
     if (!isOnline) {
         Box(
@@ -255,6 +264,26 @@ fun PulseStatusDot(
                 .clip(CircleShape)
                 .background(inactiveColor)
         )
+        return
+    }
+    if (!animate) {
+        Box(
+            modifier = modifier.size(size * 1.75f),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(size * 1.65f)
+                    .clip(CircleShape)
+                    .background(activeColor.copy(alpha = 0.24f))
+            )
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .background(activeColor)
+            )
+        }
         return
     }
     val transition = rememberInfiniteTransition(label = "live_dot_pulse")
