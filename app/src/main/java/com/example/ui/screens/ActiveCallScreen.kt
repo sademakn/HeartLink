@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,12 +63,15 @@ import com.example.ui.icons.VolumeUp
 import com.example.ui.icons.AutoFixHigh
 import com.example.ui.icons.Brightness2
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Share
 import com.example.ui.icons.CallEnd
 import com.example.ui.icons.Cameraswitch
 import com.example.ui.icons.Cast
 import com.example.ui.icons.CastConnected
+import com.example.ui.icons.ContentCopy
 import com.example.ui.icons.EmojiEmotions
-import androidx.compose.material.icons.filled.Lock
 import com.example.ui.icons.LockOpen
 import com.example.ui.icons.Mic
 import com.example.ui.icons.MicOff
@@ -92,10 +96,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconToggleButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -139,7 +145,9 @@ import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.MonogramGlassAvatar
 import com.example.ui.components.PulseStatusDot
 import com.example.ui.components.WebRtcVideoView
+import com.example.ui.components.copyToClipboard
 import com.example.ui.components.liquidSpecularBorder
+import com.example.ui.components.shareText
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.StatusCryAlert
 import com.example.ui.theme.StatusOnline
@@ -1184,6 +1192,20 @@ fun ActiveCallScreen(
                                 )
                                 FilterChip(
                                     selected = false,
+                                    onClick = { onSendStationCommand("SWITCH_CAMERA", "TOGGLE") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Cameraswitch, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text(strings.switchCameraBtn) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = Color.Black.copy(alpha = 0.62f),
+                                        labelColor = Color.White,
+                                        iconColor = Color.White
+                                    ),
+                                    modifier = Modifier.testTag("parent_remote_switch_cam_button")
+                                )
+                                FilterChip(
+                                    selected = false,
                                     onClick = {
                                         onCaptureSnapshot { ok, _ ->
                                             snapshotFeedback = if (ok) strings.snapshotSavedToast else null
@@ -1950,8 +1972,17 @@ private fun TvCastModalDialog(
     onStopCast: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val strings = LocalAppStrings.current
     val qrBitmap = remember(url) { NetworkUtils.generateQrCodeBitmap(url, 420) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1971,16 +2002,33 @@ private fun TvCastModalDialog(
                 )
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = url,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = url,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { shareText(context, strings.tvCastTitle, url) },
+                            modifier = Modifier.testTag("share_tv_cast_link_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = strings.shareBtn,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
                 qrBitmap?.let { bmp ->
                     Surface(color = Color.White, shape = RoundedCornerShape(14.dp)) {
@@ -1992,6 +2040,30 @@ private fun TvCastModalDialog(
                                 .size(172.dp)
                         )
                     }
+                }
+                FilledTonalButton(
+                    onClick = {
+                        copyToClipboard(context, url)
+                        copied = true
+                        Toast.makeText(context, strings.copiedToast, Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_tv_cast_link_button")
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (copied) strings.copiedToast else strings.copyLinkBtn,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(

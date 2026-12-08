@@ -52,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -65,6 +66,7 @@ import com.example.core.model.AppThemeMode
 import com.example.core.model.BandwidthMode
 import com.example.data.local.ChatStorageStats
 import com.example.data.local.DeviceIdentity
+import com.example.ui.components.PermissionHelper
 import com.example.ui.i18n.LocalAppStrings
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -86,6 +88,8 @@ fun SettingsSheet(
     onRequestExit: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val isXiaomi = remember { PermissionHelper.isXiaomiOrHyperOsDevice() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var nicknameDraft by remember(identity.nickname) { mutableStateOf(identity.nickname) }
     var passcodeDraft by remember(identity.networkPasscode) { mutableStateOf(identity.networkPasscode) }
@@ -273,6 +277,49 @@ fun SettingsSheet(
                         onCheckedChange = onToggleTvMode,
                         modifier = Modifier.testTag("settings_tv_mode_switch")
                     )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+                Text(
+                    text = strings.callReliabilityTitle,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = strings.callReliabilityBody,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { PermissionHelper.openBatteryOptimizationSettings(context) },
+                        modifier = Modifier.testTag("settings_battery_unrestricted_button")
+                    ) {
+                        Text(strings.allowBatteryUnrestrictedBtn)
+                    }
+                    OutlinedButton(
+                        onClick = { PermissionHelper.openFullScreenIntentSettings(context) },
+                        modifier = Modifier.testTag("settings_fullscreen_intent_button")
+                    ) {
+                        Text(strings.allowFullScreenCallBtn)
+                    }
+                    if (isXiaomi) {
+                        OutlinedButton(
+                            onClick = { PermissionHelper.openXiaomiAutostartSettings(context) },
+                            modifier = Modifier.testTag("settings_xiaomi_autostart_button")
+                        ) {
+                            Text(strings.xiaomiAutostartBtn)
+                        }
+                        OutlinedButton(
+                            onClick = { PermissionHelper.openXiaomiOtherPermissions(context) },
+                            modifier = Modifier.testTag("settings_xiaomi_popups_button")
+                        ) {
+                            Text(strings.xiaomiPopupsBtn)
+                        }
+                    }
                 }
             }
 

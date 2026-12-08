@@ -30,6 +30,7 @@ import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
@@ -128,7 +129,7 @@ class LanWebRtcManager(
     private val _videoFilterMode = MutableStateFlow(VideoFilterMode.NATURAL)
     val videoFilterMode: StateFlow<VideoFilterMode> = _videoFilterMode.asStateFlow()
 
-    private var autoNightVisionEnabled: Boolean = true
+    private var autoNightVisionEnabled: Boolean = false
     private var videoProcessor: LanVideoProcessor? = null
 
     // Dedicated PeerConnection & VideoSource for forwarding remote video to Smart TV browser (receive-only, no audio)
@@ -195,7 +196,9 @@ class LanWebRtcManager(
         isVideo: Boolean,
         startMicMuted: Boolean,
         bandwidthMode: BandwidthMode,
-        preferSpeaker: Boolean = true
+        preferSpeaker: Boolean = true,
+        allowAutoNightVision: Boolean = false,
+        preferFrontCamera: Boolean = true
     ) {
         if (peerConnection != null || !isSessionDisposed) {
             stopSession()
@@ -203,6 +206,7 @@ class LanWebRtcManager(
         initializeFactory()
         this.callbacks = callbacks
         this.currentBandwidthMode = bandwidthMode
+        this.autoNightVisionEnabled = allowAutoNightVision
         this.isSpeakerRouting = preferSpeaker
         this.hasRemoteDescription = false
         this.pendingRenegotiation = false
@@ -214,10 +218,15 @@ class LanWebRtcManager(
         configureAudioRouting(preferSpeaker)
 
         val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
-            // 100% LAN-only: zero external STUN/TURN servers
+            // 100% LAN-only: zero external STUN/TURN, UDP-only ICE, BUNDLE & tight jitter buffer
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
             iceTransportsType = PeerConnection.IceTransportsType.ALL
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            audioJitterBufferMaxPackets = 16
+            audioJitterBufferFastAccelerate = true
         }
 
         val pcFactory = factory ?: return
@@ -237,7 +246,14 @@ class LanWebRtcManager(
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
                 Log.d(TAG, "PeerConnection state: $newState")
                 when (newState) {
-                    PeerConnection.PeerConnectionState.CONNECTED -> callbacks.onPeerConnectionConnected()
+                    PeerConnection.PeerConnectionState.CONNECTED -> {
+                        mainHandler.post {
+                            if (!isSessionDisposed) {
+                                applyBandwidthParameters(currentBandwidthMode)
+                            }
+                        }
+                        callbacks.onPeerConnectionConnected()
+                    }
                     PeerConnection.PeerConnectionState.FAILED,
                     PeerConnection.PeerConnectionState.DISCONNECTED,
                     PeerConnection.PeerConnectionState.CLOSED -> {
@@ -285,19 +301,23 @@ class LanWebRtcManager(
 
         // Video Track (optional for audio-only calls)
         if (isVideo) {
-            setupLocalCameraTrack(pcFactory, streamIds, bandwidthMode)
+            setupLocalCameraTrack(pcFactory, streamIds, bandwidthMode, preferFrontCamera)
         }
     }
 
     private fun setupLocalCameraTrack(
         pcFactory: PeerConnectionFactory,
         streamIds: List<String>,
-        bandwidthMode: BandwidthMode
+        bandwidthMode: BandwidthMode,
+        preferFrontCamera: Boolean
     ) {
         val enumerator: CameraEnumerator = Camera2Enumerator(context)
         val deviceNames = enumerator.deviceNames
-        val targetName = deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
-            ?: deviceNames.firstOrNull()
+        val targetName = if (preferFrontCamera) {
+            deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
+        } else {
+            deviceNames.firstOrNull { !enumerator.isFrontFacing(it) }
+        } ?: deviceNames.firstOrNull()
         if (targetName == null) {
             Log.w(TAG, "No camera found on device; continuing audio-only")
             return
@@ -332,26 +352,49 @@ class LanWebRtcManager(
         applyBandwidthParameters(bandwidthMode)
     }
 
+    private fun effectiveMaxVideoBitrateBps(): Int {
+        return if (_isScreenSharing.value) {
+            maxOf(currentBandwidthMode.maxBitrateBps, 2_800_000)
+        } else {
+            currentBandwidthMode.maxBitrateBps
+        }
+    }
+
     fun applyBandwidthParameters(mode: BandwidthMode) {
         currentBandwidthMode = mode
         val sender = localVideoSender ?: return
+        val isScreen = _isScreenSharing.value
+        val targetMaxBps = if (isScreen) maxOf(mode.maxBitrateBps, 2_800_000) else mode.maxBitrateBps
+        val targetMinBps = if (mode == BandwidthMode.LOW_BANDWIDTH_AUDIO_PRIORITY && !isScreen) {
+            120_000
+        } else {
+            (targetMaxBps * 0.35).toInt().coerceAtLeast(350_000)
+        }
+        val targetStartBps = (targetMaxBps * 0.85).toInt().coerceAtLeast(targetMinBps)
+        val targetFps = if (isScreen) 24 else mode.fps
+
         runCatching {
             val params = sender.parameters
+            params.degradationPreference = if (isScreen) {
+                RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            } else {
+                RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            }
             params.encodings.forEach { encoding ->
-                encoding.maxBitrateBps = mode.maxBitrateBps
-                encoding.minBitrateBps = if (mode == BandwidthMode.LOW_BANDWIDTH_AUDIO_PRIORITY) 60_000 else 180_000
-                encoding.maxFramerate = mode.fps
-                encoding.scaleResolutionDownBy = if (mode == BandwidthMode.LOW_BANDWIDTH_AUDIO_PRIORITY) 2.0 else 1.0
+                encoding.maxBitrateBps = targetMaxBps
+                encoding.minBitrateBps = targetMinBps
+                encoding.maxFramerate = targetFps
+                encoding.scaleResolutionDownBy = if (mode == BandwidthMode.LOW_BANDWIDTH_AUDIO_PRIORITY && !isScreen) 2.0 else 1.0
+                encoding.bitratePriority = 2.0
+                encoding.networkPriority = 3
             }
             sender.parameters = params
-            peerConnection?.setBitrate(
-                60_000,
-                (mode.maxBitrateBps * 0.7).toInt(),
-                mode.maxBitrateBps
-            )
+            peerConnection?.setBitrate(targetMinBps, targetStartBps, targetMaxBps)
         }
-        runCatching {
-            videoCapturer?.changeCaptureFormat(mode.width, mode.height, mode.fps)
+        if (!isScreen && !cameraPausedForScreenShare) {
+            runCatching {
+                videoCapturer?.changeCaptureFormat(mode.width, mode.height, mode.fps)
+            }
         }
     }
 
@@ -381,15 +424,21 @@ class LanWebRtcManager(
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 desc ?: return
-                pc.setLocalDescription(SimpleSdpObserver(), desc)
-                callbacks?.onLocalOffer(desc.description)
+                val tunedSdp = SdpLatencyTuner.optimizeForLanLowLatency(
+                    desc.description,
+                    effectiveMaxVideoBitrateBps()
+                )
+                val tunedDesc = SessionDescription(desc.type, tunedSdp)
+                pc.setLocalDescription(SimpleSdpObserver(), tunedDesc)
+                callbacks?.onLocalOffer(tunedSdp)
             }
         }, constraints)
     }
 
     fun handleRemoteOffer(sdp: String) {
         val pc = peerConnection ?: return
-        val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, sdp)
+        val tunedRemote = SdpLatencyTuner.optimizeForLanLowLatency(sdp, effectiveMaxVideoBitrateBps())
+        val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, tunedRemote)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
                 hasRemoteDescription = true
@@ -401,8 +450,13 @@ class LanWebRtcManager(
                 pc.createAnswer(object : SimpleSdpObserver() {
                     override fun onCreateSuccess(desc: SessionDescription?) {
                         desc ?: return
-                        pc.setLocalDescription(SimpleSdpObserver(), desc)
-                        callbacks?.onLocalAnswer(desc.description)
+                        val tunedAnswer = SdpLatencyTuner.optimizeForLanLowLatency(
+                            desc.description,
+                            effectiveMaxVideoBitrateBps()
+                        )
+                        val tunedDesc = SessionDescription(desc.type, tunedAnswer)
+                        pc.setLocalDescription(SimpleSdpObserver(), tunedDesc)
+                        callbacks?.onLocalAnswer(tunedAnswer)
                     }
                 }, constraints)
             }
@@ -411,7 +465,8 @@ class LanWebRtcManager(
 
     fun handleRemoteAnswer(sdp: String) {
         val pc = peerConnection ?: return
-        val remoteDesc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
+        val tunedRemote = SdpLatencyTuner.optimizeForLanLowLatency(sdp, effectiveMaxVideoBitrateBps())
+        val remoteDesc = SessionDescription(SessionDescription.Type.ANSWER, tunedRemote)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
                 hasRemoteDescription = true
@@ -608,6 +663,7 @@ class LanWebRtcManager(
             screenVideoTrack = track
             _localVideoTrack.value = track
             _isScreenSharing.value = true
+            applyBandwidthParameters(currentBandwidthMode)
             // Preserve & re-assert voice call audio focus & routing after MediaProjection activation
             requestCallAudioFocus()
             configureAudioRouting(isSpeakerRouting)
@@ -704,6 +760,20 @@ class LanWebRtcManager(
     internal fun alignScreenShareDimensions(rawW: Int, rawH: Int, maxSide: Float = 960f): Pair<Int, Int> =
         LanWebRtcManager.alignScreenShareDimensions(rawW, rawH, maxSide)
 
+    fun isFrontFacingCamera(): Boolean = isFrontCamera
+
+    fun setCameraFacing(preferFront: Boolean, onSwitched: (Boolean) -> Unit = {}) {
+        if (isSessionDisposed) {
+            onSwitched(preferFront)
+            return
+        }
+        if (isFrontCamera == preferFront) {
+            onSwitched(isFrontCamera)
+            return
+        }
+        switchCamera(onSwitched)
+    }
+
     fun switchCamera(onSwitched: (Boolean) -> Unit = {}) {
         if (isSessionDisposed) return
         val capturer = videoCapturer as? CameraVideoCapturer ?: return
@@ -797,6 +867,9 @@ class LanWebRtcManager(
 
         val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
         }
 
         tvPeerConnection = pcFactory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -838,8 +911,13 @@ class LanWebRtcManager(
         tvPeerConnection?.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 desc ?: return
-                tvPeerConnection?.setLocalDescription(SimpleSdpObserver(), desc)
-                callbacks?.onTvOffer(TvSignalingPacket(type = "SDP_OFFER", sdp = desc.description))
+                val tunedSdp = SdpLatencyTuner.optimizeForLanLowLatency(
+                    desc.description,
+                    effectiveMaxVideoBitrateBps()
+                )
+                val tunedDesc = SessionDescription(desc.type, tunedSdp)
+                tvPeerConnection?.setLocalDescription(SimpleSdpObserver(), tunedDesc)
+                callbacks?.onTvOffer(TvSignalingPacket(type = "SDP_OFFER", sdp = tunedSdp))
             }
         }, constraints)
     }

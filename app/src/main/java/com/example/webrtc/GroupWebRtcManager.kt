@@ -21,6 +21,7 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
+import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
@@ -175,6 +176,11 @@ class GroupWebRtcManager(
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
             iceTransportsType = PeerConnection.IceTransportsType.ALL
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            audioJitterBufferMaxPackets = 16
+            audioJitterBufferFastAccelerate = true
         }
 
         val pc = pcFactory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -193,6 +199,11 @@ class GroupWebRtcManager(
                 when (newState) {
                     PeerConnection.PeerConnectionState.CONNECTED -> {
                         _connectedPeerIds.update { it + peerId }
+                        mainHandler.post {
+                            sessions[peerId]?.let { sess ->
+                                applyBandwidthToSender(sess.peerConnection, sess.videoSender, currentBandwidthMode)
+                            }
+                        }
                         callbacks?.onPeerConnected(peerId)
                     }
                     PeerConnection.PeerConnectionState.FAILED,
@@ -265,8 +276,13 @@ class GroupWebRtcManager(
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 desc ?: return
-                pc.setLocalDescription(SimpleSdpObserver(), desc)
-                callbacks?.onPeerOffer(peerId, desc.description)
+                val tunedSdp = SdpLatencyTuner.optimizeForLanLowLatency(
+                    desc.description,
+                    effectiveGroupTargetBitrateBps()
+                )
+                val tunedDesc = SessionDescription(desc.type, tunedSdp)
+                pc.setLocalDescription(SimpleSdpObserver(), tunedDesc)
+                callbacks?.onPeerOffer(peerId, tunedSdp)
             }
         }, constraints)
     }
@@ -274,7 +290,8 @@ class GroupWebRtcManager(
     fun handleOfferFromPeer(peerId: String, sdp: String) {
         ensurePeerConnection(peerId, createOffer = false)
         val session = sessions[peerId] ?: return
-        val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, sdp)
+        val tunedRemote = SdpLatencyTuner.optimizeForLanLowLatency(sdp, effectiveGroupTargetBitrateBps())
+        val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, tunedRemote)
         session.peerConnection.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
                 session.hasRemoteDescription = true
@@ -286,8 +303,13 @@ class GroupWebRtcManager(
                 session.peerConnection.createAnswer(object : SimpleSdpObserver() {
                     override fun onCreateSuccess(desc: SessionDescription?) {
                         desc ?: return
-                        session.peerConnection.setLocalDescription(SimpleSdpObserver(), desc)
-                        callbacks?.onPeerAnswer(peerId, desc.description)
+                        val tunedAnswer = SdpLatencyTuner.optimizeForLanLowLatency(
+                            desc.description,
+                            effectiveGroupTargetBitrateBps()
+                        )
+                        val tunedDesc = SessionDescription(desc.type, tunedAnswer)
+                        session.peerConnection.setLocalDescription(SimpleSdpObserver(), tunedDesc)
+                        callbacks?.onPeerAnswer(peerId, tunedAnswer)
                     }
                 }, constraints)
             }
@@ -296,7 +318,8 @@ class GroupWebRtcManager(
 
     fun handleAnswerFromPeer(peerId: String, sdp: String) {
         val session = sessions[peerId] ?: return
-        val remoteDesc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
+        val tunedRemote = SdpLatencyTuner.optimizeForLanLowLatency(sdp, effectiveGroupTargetBitrateBps())
+        val remoteDesc = SessionDescription(SessionDescription.Type.ANSWER, tunedRemote)
         session.peerConnection.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
                 session.hasRemoteDescription = true
@@ -667,18 +690,37 @@ class GroupWebRtcManager(
         }, 350L)
     }
 
+    private fun effectiveGroupTargetBitrateBps(): Int {
+        return if (_isScreenSharing.value) {
+            maxOf(currentBandwidthMode.maxBitrateBps, 2_400_000)
+        } else {
+            (currentBandwidthMode.maxBitrateBps * 0.80).toInt().coerceAtLeast(250_000)
+        }
+    }
+
     private fun applyBandwidthToSender(pc: PeerConnection, sender: RtpSender?, mode: BandwidthMode) {
         sender ?: return
+        val isScreen = _isScreenSharing.value
+        val maxBps = if (isScreen) maxOf(mode.maxBitrateBps, 2_400_000) else (mode.maxBitrateBps * 0.80).toInt().coerceAtLeast(250_000)
+        val minBps = (maxBps * 0.35).toInt().coerceAtLeast(150_000)
+        val startBps = (maxBps * 0.85).toInt().coerceAtLeast(minBps)
         runCatching {
             val params = sender.parameters
+            params.degradationPreference = if (isScreen) {
+                RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            } else {
+                RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            }
             params.encodings.forEach { encoding ->
-                encoding.maxBitrateBps = (mode.maxBitrateBps * 0.75).toInt().coerceAtLeast(150_000)
-                encoding.minBitrateBps = 80_000
-                encoding.maxFramerate = mode.fps
-                encoding.scaleResolutionDownBy = if (mode == BandwidthMode.LOW_BANDWIDTH_AUDIO_PRIORITY) 2.0 else 1.0
+                encoding.maxBitrateBps = maxBps
+                encoding.minBitrateBps = minBps
+                encoding.maxFramerate = if (isScreen) 24 else mode.fps
+                encoding.scaleResolutionDownBy = if (mode == BandwidthMode.LOW_BANDWIDTH_AUDIO_PRIORITY && !isScreen) 2.0 else 1.0
+                encoding.bitratePriority = 2.0
+                encoding.networkPriority = 3
             }
             sender.parameters = params
-            pc.setBitrate(60_000, (mode.maxBitrateBps * 0.55).toInt(), mode.maxBitrateBps)
+            pc.setBitrate(minBps, startBps, maxBps)
         }
     }
 

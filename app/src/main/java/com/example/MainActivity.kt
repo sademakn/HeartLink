@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         suppressAutoPipUntilElapsedMs = 0L
         refreshPictureInPictureParams()
+        (application as? HearthLinkApp)?.coordinator?.onAppResumed()
     }
 
     override fun onNewIntent(intent: Intent) {

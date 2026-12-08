@@ -272,6 +272,20 @@ interface AppStrings {
     val copyBtn: String
     val shareBtn: String
     val messageCopiedToast: String
+    // HyperOS / Background Call Reliability & Baby Dual Camera
+    val callReliabilityTitle: String
+    val callReliabilityBody: String
+    val allowFullScreenCallBtn: String
+    val allowBatteryUnrestrictedBtn: String
+    val xiaomiAutostartBtn: String
+    val xiaomiPopupsBtn: String
+    val permissionsAllReadyBadge: String
+    val dismissBtn: String
+    val babyBackCameraLabel: String
+    val babyFrontCameraLabel: String
+    val testCameraBtn: String
+    val stopCameraTestBtn: String
+    val switchCameraBtn: String
 }
 
 object StringsEn : AppStrings {
@@ -533,6 +547,19 @@ object StringsEn : AppStrings {
     override val copyBtn = "Copy"
     override val shareBtn = "Share"
     override val messageCopiedToast = "Message copied"
+    override val callReliabilityTitle = "Background Calls & HyperOS Setup"
+    override val callReliabilityBody = "On Xiaomi/POCO HyperOS, allow Notifications, Unrestricted Battery, Autostart, and Background Pop-ups so calls ring reliably both ways."
+    override val allowFullScreenCallBtn = "Call Alerts"
+    override val allowBatteryUnrestrictedBtn = "No Battery Limit"
+    override val xiaomiAutostartBtn = "Autostart"
+    override val xiaomiPopupsBtn = "Bg Pop-ups"
+    override val permissionsAllReadyBadge = "Call Ready"
+    override val dismissBtn = "Hide"
+    override val babyBackCameraLabel = "Back Cam"
+    override val babyFrontCameraLabel = "Front Cam"
+    override val testCameraBtn = "Test Camera"
+    override val stopCameraTestBtn = "Stop Preview"
+    override val switchCameraBtn = "Flip Cam"
 }
 
 object StringsFa : AppStrings {
@@ -794,6 +821,19 @@ object StringsFa : AppStrings {
     override val copyBtn = "کپی"
     override val shareBtn = "اشتراک‌گذاری"
     override val messageCopiedToast = "پیام کپی شد"
+    override val callReliabilityTitle = "تنظیمات تماس و مجوزهای HyperOS / شیائومی"
+    override val callReliabilityBody = "در گوشی‌های شیائومی و پوکو (HyperOS)، برای برقراری و زنگ خوردن مطمئن تماس‌ها، اعلان‌ها، باتری بدون محدودیت، شروع خودکار (Autostart) و پنجره بازشو در پس‌زمینه را فعال کنید."
+    override val allowFullScreenCallBtn = "نمایش تمام‌صفحه تماس"
+    override val allowBatteryUnrestrictedBtn = "باتری نامحدود"
+    override val xiaomiAutostartBtn = "شروع خودکار (Autostart)"
+    override val xiaomiPopupsBtn = "پنجره پس‌زمینه"
+    override val permissionsAllReadyBadge = "آماده تماس"
+    override val dismissBtn = "بستن"
+    override val babyBackCameraLabel = "دوربین پشت"
+    override val babyFrontCameraLabel = "دوربین جلو"
+    override val testCameraBtn = "تست دوربین"
+    override val stopCameraTestBtn = "توقف پیش‌نمایش"
+    override val switchCameraBtn = "تعویض دوربین"
 }
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

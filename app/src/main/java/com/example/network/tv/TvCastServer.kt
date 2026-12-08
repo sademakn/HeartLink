@@ -82,8 +82,15 @@ data class BabyPortalBroadcast(
     val db: Float = -60f,
     val label: String = "Quiet",
     val armed: Boolean = false,
+    val cameraFacing: String = "BACK",
     val alertType: String? = null,
     val message: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class BabyPortalCommand(
+    val type: String, // "SWITCH_CAMERA", "SET_CAMERA"
+    val camera: String? = null // "FRONT", "BACK", "TOGGLE"
 )
 
 class TvCastServer(
@@ -103,6 +110,7 @@ class TvCastServer(
     private val tvAdapter = moshi.adapter(TvSignalingPacket::class.java)
     private val webAdapter = moshi.adapter(WebPortalPacket::class.java)
     private val babyAdapter = moshi.adapter(BabyPortalBroadcast::class.java)
+    private val babyCmdAdapter = moshi.adapter(BabyPortalCommand::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tlsProxy = LanTlsProxy(preferredHttpsPort = HTTPS_PORT, targetHttpPort = TV_PORT)
 
@@ -145,6 +153,12 @@ class TvCastServer(
         extraBufferCapacity = 32
     )
     val webEvents: SharedFlow<WebPortalPacket> = _webEvents.asSharedFlow()
+
+    private val _babyCommands = MutableSharedFlow<BabyPortalCommand>(
+        replay = 0,
+        extraBufferCapacity = 32
+    )
+    val babyCommands: SharedFlow<BabyPortalCommand> = _babyCommands.asSharedFlow()
 
     @Synchronized
     fun start(
@@ -331,7 +345,14 @@ class TvCastServer(
                                 }
                                 babySessions.add(this)
                                 try {
-                                    incoming.consumeEach { _ -> }
+                                    incoming.consumeEach { frame ->
+                                        if (frame is Frame.Text) {
+                                            val cmd = runCatching {
+                                                babyCmdAdapter.fromJson(frame.readText())
+                                            }.getOrNull()
+                                            if (cmd != null) _babyCommands.emit(cmd)
+                                        }
+                                    }
                                 } catch (_: Exception) {
                                 } finally {
                                     babySessions.remove(this)

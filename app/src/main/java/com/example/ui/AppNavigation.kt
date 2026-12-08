@@ -266,7 +266,7 @@ fun HearthLinkRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: HearthTab.INTERCOM.route
     val showFloatingBottomBar = !isExpandedWidth && !isBlackout
-    val bottomScrollClearance = if (showFloatingBottomBar) 96.dp else 16.dp
+    val bottomScrollClearance = 16.dp
 
     val triggerExit = {
         viewModel.exitApp()
@@ -540,6 +540,7 @@ fun HearthLinkRoot(
                                     onArmStation = viewModel::armBabyStation,
                                     onDisarmStation = viewModel::disarmBabyStation,
                                     onSetBlackout = viewModel::setBlackoutMode,
+                                    onUseFrontCameraChange = viewModel::setBabyUseFrontCamera,
                                     onMotionSensitivityChange = viewModel::updateMotionSensitivity,
                                     onSoundThresholdChange = viewModel::updateSoundThresholdDb,
                                     onCryDetectionToggle = viewModel::setCryDetectionEnabled,
@@ -555,38 +556,46 @@ fun HearthLinkRoot(
                         }
                     }
                 }
-            }
 
-            // Floating Apple Liquid Glass Navigation Pill (Compact Widths)
-            AnimatedVisibility(
-                visible = showFloatingBottomBar,
-                enter = slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                ) { it } + fadeIn(tween(200)),
-                exit = slideOutVertically(animationSpec = tween(180)) { it } + fadeOut(tween(150)),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-            ) {
-                FloatingLiquidBottomBar(
-                    currentRoute = currentRoute,
-                    hasOpenThread = activeChatThread != null,
-                    unreadChatsCount = unreadChatsCount,
-                    strings = strings,
-                    onSelectTab = { tab ->
-                        activeChatThread = null
-                        if (currentRoute != tab.route) {
-                            navController.navigate(tab.route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
+                // Floating Apple Liquid Glass Navigation Pill docked cleanly below page content (zero overlap)
+                AnimatedVisibility(
+                    visible = showFloatingBottomBar,
+                    enter = expandVertically(
+                        expandFrom = Alignment.Bottom,
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
+                    ) + fadeIn(tween(180)),
+                    exit = shrinkVertically(
+                        shrinkTowards = Alignment.Bottom,
+                        animationSpec = tween(160)
+                    ) + fadeOut(tween(140))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        FloatingLiquidBottomBar(
+                            currentRoute = currentRoute,
+                            hasOpenThread = activeChatThread != null,
+                            unreadChatsCount = unreadChatsCount,
+                            strings = strings,
+                            onSelectTab = { tab ->
+                                activeChatThread = null
+                                if (currentRoute != tab.route) {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
                                 }
-                                launchSingleTop = true
-                                restoreState = true
                             }
-                        }
+                        )
                     }
-                )
+                }
             }
 
             // Telegram 2026 Slide-Over Direct or Group Chat Thread Overlay
@@ -829,7 +838,7 @@ fun HearthLinkRoot(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = if (showFloatingBottomBar) 96.dp else 20.dp)
+                    .padding(bottom = if (showFloatingBottomBar) 104.dp else 20.dp)
             )
         }
     }

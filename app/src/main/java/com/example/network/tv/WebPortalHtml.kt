@@ -708,6 +708,7 @@ object WebPortalHtml {
     <div style="display:flex;flex-wrap:wrap;gap:10px;">
       <button id="btnWatch" class="btn-primary" style="flex:1;" onclick="startWatch(false)">Watch &amp; Listen</button>
       <button id="btnWatchTalk" class="btn-sage" style="flex:1;" onclick="startWatch(true)">Watch + Soothing Mic</button>
+      <button id="btnSwitchBabyCam" onclick="switchBabyCamera()">Flip Cam (<span id="camFacingBadge">BACK</span>)</button>
       <button id="btnStop" class="btn-danger" style="display:none;" onclick="stopWatch()">Disconnect</button>
     </div>
 
@@ -751,6 +752,12 @@ object WebPortalHtml {
     if (btn) btn.textContent = document.fullscreenElement ? 'Exit Full' : 'Fullscreen';
   });
 
+  function switchBabyCamera() {
+    if (babyWs && babyWs.readyState === 1) {
+      babyWs.send(JSON.stringify({ type: 'SWITCH_CAMERA' }));
+    }
+  }
+
   babyWs.onmessage = (evt) => {
     const data = JSON.parse(evt.data);
     if (data.type === 'TELEMETRY') {
@@ -760,10 +767,18 @@ object WebPortalHtml {
       document.getElementById('dbTxt').textContent = Math.round(data.db || -60) + ' dBFS';
       document.getElementById('audioLabel').textContent = 'Sound: ' + (data.label || 'Quiet');
       document.getElementById('armedPill').textContent = data.armed ? 'Station Armed' : 'Standby';
+      if (data.cameraFacing) {
+        const badge = document.getElementById('camFacingBadge');
+        if (badge) badge.textContent = data.cameraFacing;
+      }
     } else if (data.type === 'BABY_ALERT') {
       const box = document.getElementById('alertBox');
       box.style.display = 'block';
       box.textContent = (data.alertType || 'ALERT') + ': ' + (data.message || 'Activity in nursery!');
+      if (data.cameraFacing) {
+        const badge = document.getElementById('camFacingBadge');
+        if (badge) badge.textContent = data.cameraFacing;
+      }
       playChime();
     }
   };

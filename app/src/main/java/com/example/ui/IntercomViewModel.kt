@@ -311,6 +311,8 @@ class IntercomViewModel(application: Application) : AndroidViewModel(application
     fun armBabyStation() = coordinator.armBabyStation()
     fun disarmBabyStation() = coordinator.disarmBabyStation()
     fun setBlackoutMode(enabled: Boolean) = coordinator.setBlackoutMode(enabled)
+    fun setBabyUseFrontCamera(useFront: Boolean) = coordinator.setBabyUseFrontCamera(useFront)
+    fun toggleBabyStationCamera() = coordinator.toggleBabyStationCamera()
 
     fun updateMotionSensitivity(value: Float) {
         viewModelScope.launch {

@@ -49,9 +49,7 @@ class IntercomRepository(
         udpDiscovery.discoveredPeers,
         manualPeers
     ) { savedList, nsdMap, udpMap, manualMap ->
-        val discoveredMap = LinkedHashMap<String, PeerDevice>(udpMap.size + nsdMap.size)
-        discoveredMap.putAll(udpMap)
-        discoveredMap.putAll(nsdMap) // NSD resolves preferred mDNS records when both exist
+        val discoveredMap = mergeDiscoveredPeerMaps(nsdMap = nsdMap, udpMap = udpMap)
 
         val merged = linkedMapOf<String, PeerDevice>()
 
@@ -96,12 +94,21 @@ class IntercomRepository(
     }.stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
+        udpDiscovery.onSignalingPacketReceived = { json, remoteIp ->
+            scope.launch {
+                signalingEngine.ingestExternalSignalingJson(json, remoteIp)
+            }
+        }
+        signalingEngine.udpSignalingSender = { targetIp, signedJson ->
+            udpDiscovery.sendUnicastSignaling(targetIp, signedJson)
+        }
         // Keep Room cached IPs dynamically updated whenever NSD or UDP resolves a saved contact's new DHCP IP
         scope.launch {
             combine(nsdDiscovery.discoveredPeers, udpDiscovery.discoveredPeers) { nsdMap, udpMap ->
-                udpMap + nsdMap
+                mergeDiscoveredPeerMaps(nsdMap = nsdMap, udpMap = udpMap)
             }.collect { discoveredMap ->
                 discoveredMap.values.forEach { live ->
+                    if (!NetworkUtils.isValidIpv4(live.ipAddress)) return@forEach
                     val existing = contactDao.getContactById(live.deviceId)
                     if (existing != null &&
                         (existing.lastKnownIp != live.ipAddress || existing.role != live.role.name || existing.port != live.port)
@@ -116,6 +123,13 @@ class IntercomRepository(
                 }
             }
         }
+    }
+
+    fun findBestLiveEndpoint(deviceId: String, fallbackIp: String, fallbackPort: Int): Pair<String, Int> {
+        val live = peers.value.firstOrNull {
+            it.deviceId == deviceId && it.isOnline && NetworkUtils.isValidIpv4(it.ipAddress)
+        }
+        return if (live != null) live.ipAddress to live.port else fallbackIp to fallbackPort
     }
 
     suspend fun saveDevice(peer: PeerDevice, customNickname: String? = null) {
@@ -258,4 +272,24 @@ class IntercomRepository(
     suspend fun clearAlerts() {
         alertEventDao.clearAll()
     }
+}
+
+internal fun mergeDiscoveredPeerMaps(
+    nsdMap: Map<String, PeerDevice>,
+    udpMap: Map<String, PeerDevice>
+): LinkedHashMap<String, PeerDevice> {
+    val merged = LinkedHashMap<String, PeerDevice>(udpMap.size + nsdMap.size)
+    for ((id, udpPeer) in udpMap) {
+        if (NetworkUtils.isValidIpv4(udpPeer.ipAddress) && udpPeer.ipAddress != "0.0.0.0") {
+            merged[id] = udpPeer
+        }
+    }
+    for ((id, nsdPeer) in nsdMap) {
+        if (!NetworkUtils.isValidIpv4(nsdPeer.ipAddress) || nsdPeer.ipAddress == "0.0.0.0") continue
+        val existing = merged[id]
+        if (existing == null || nsdPeer.lastSeenAt > existing.lastSeenAt) {
+            merged[id] = nsdPeer
+        }
+    }
+    return merged
 }

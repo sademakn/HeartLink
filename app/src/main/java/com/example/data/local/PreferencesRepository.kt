@@ -42,7 +42,8 @@ data class BabyMonitorConfig(
     val alertCooldownSec: Int = 15,
     val alarmSoundOverride: Boolean = true,
     val cribRoiFocus: Boolean = false,
-    val autoLullabyOnCry: Boolean = false
+    val autoLullabyOnCry: Boolean = false,
+    val useFrontCamera: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -62,6 +63,7 @@ class PreferencesRepository(private val context: Context) {
         val ALARM_SOUND_OVERRIDE = booleanPreferencesKey("alarm_sound_override")
         val CRIB_ROI_FOCUS = booleanPreferencesKey("crib_roi_focus")
         val AUTO_LULLABY_ON_CRY = booleanPreferencesKey("auto_lullaby_on_cry")
+        val BABY_USE_FRONT_CAMERA = booleanPreferencesKey("baby_use_front_camera")
         val SUBSCRIBED_STATION_IDS = stringSetPreferencesKey("subscribed_station_ids")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -110,7 +112,8 @@ class PreferencesRepository(private val context: Context) {
             alertCooldownSec = prefs[Keys.ALERT_COOLDOWN_SEC] ?: 15,
             alarmSoundOverride = prefs[Keys.ALARM_SOUND_OVERRIDE] ?: true,
             cribRoiFocus = prefs[Keys.CRIB_ROI_FOCUS] ?: false,
-            autoLullabyOnCry = prefs[Keys.AUTO_LULLABY_ON_CRY] ?: false
+            autoLullabyOnCry = prefs[Keys.AUTO_LULLABY_ON_CRY] ?: false,
+            useFrontCamera = prefs[Keys.BABY_USE_FRONT_CAMERA] ?: false
         )
     }
 
@@ -166,6 +169,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.ALARM_SOUND_OVERRIDE] = updated.alarmSoundOverride
             prefs[Keys.CRIB_ROI_FOCUS] = updated.cribRoiFocus
             prefs[Keys.AUTO_LULLABY_ON_CRY] = updated.autoLullabyOnCry
+            prefs[Keys.BABY_USE_FRONT_CAMERA] = updated.useFrontCamera
         }
     }
 

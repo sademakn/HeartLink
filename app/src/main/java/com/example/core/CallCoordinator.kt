@@ -5,6 +5,11 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -161,15 +166,30 @@ class CallCoordinator(
 
     init {
         observeSecurityPasscode()
+        wireSignalingAndUdpNetworkBinders()
         observeSignaling()
         observeTvServer()
         observeWebPortal()
+        observeBabyWebCommands()
         observeBabyConfig()
         observeBabyTelemetryBroadcast()
         observeLanRoomExpiry()
         syncSubscriptionsOnDiscovery()
         observeCallStateForForegroundService()
         observeOnlinePeersForChatSync()
+    }
+
+    private fun wireSignalingAndUdpNetworkBinders() {
+        repository.signalingEngine.wifiNetworkProvider = {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.let { NetworkUtils.findBestWifiNetwork(it) }
+        }
+        repository.udpDiscovery.udpSocketBinder = { sock ->
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.let { NetworkUtils.findBestWifiNetwork(it) }?.let { net ->
+                runCatching { net.bindSocket(sock) }
+            }
+        }
     }
 
     private fun observeSecurityPasscode() {
@@ -182,11 +202,14 @@ class CallCoordinator(
 
     @Volatile
     private var isLanStackRunning = false
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
 
     fun startLanStack() {
         if (isLanStackRunning) return
         isLanStackRunning = true
         _exitRequested.value = false
+        registerConnectivityWatchers()
         scope.launch {
             val id = repository.preferences.ensureDeviceIdentity()
             securityManager.setNetworkPasscode(id.networkPasscode)
@@ -212,6 +235,83 @@ class CallCoordinator(
         }
     }
 
+    private fun registerConnectivityWatchers() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        applyWifiProcessBindingIfNeeded(cm)
+        if (defaultNetworkCallback == null) {
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    applyWifiProcessBindingIfNeeded(cm)
+                    if (isLanStackRunning) refreshNetwork()
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    applyWifiProcessBindingIfNeeded(cm)
+                    if (isLanStackRunning) refreshNetwork()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    applyWifiProcessBindingIfNeeded(cm)
+                }
+
+                override fun onLost(network: Network) {
+                    applyWifiProcessBindingIfNeeded(cm)
+                    if (isLanStackRunning) refreshNetwork()
+                }
+            }
+            defaultNetworkCallback = cb
+            runCatching { cm.registerDefaultNetworkCallback(cb) }
+        }
+        if (wifiNetworkCallback == null) {
+            val wifiCb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    applyWifiProcessBindingIfNeeded(cm)
+                    if (isLanStackRunning) refreshNetwork()
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    applyWifiProcessBindingIfNeeded(cm)
+                    if (isLanStackRunning) refreshNetwork()
+                }
+
+                override fun onLost(network: Network) {
+                    applyWifiProcessBindingIfNeeded(cm)
+                    if (isLanStackRunning) refreshNetwork()
+                }
+            }
+            wifiNetworkCallback = wifiCb
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build()
+            runCatching { cm.registerNetworkCallback(request, wifiCb) }
+        }
+    }
+
+    private fun unregisterConnectivityWatchers() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        defaultNetworkCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        wifiNetworkCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        defaultNetworkCallback = null
+        wifiNetworkCallback = null
+        runCatching { cm.bindProcessToNetwork(null) }
+    }
+
+    private fun applyWifiProcessBindingIfNeeded(cm: ConnectivityManager) {
+        val binding = NetworkUtils.findWifiNetworkNeedingProcessBind(cm)
+        if (binding != null) {
+            val (wifiNet, shouldBind) = binding
+            if (shouldBind) {
+                runCatching { cm.bindProcessToNetwork(wifiNet) }
+                Log.i(TAG, "Bound LAN sockets to Wi-Fi network (HyperOS activeNetwork override detected)")
+            } else {
+                runCatching { cm.bindProcessToNetwork(null) }
+            }
+        } else {
+            runCatching { cm.bindProcessToNetwork(null) }
+        }
+    }
+
     fun refreshNetwork() {
         scope.launch {
             val ifaces = withContext(Dispatchers.IO) { NetworkUtils.getAllLocalLanInterfaces() }
@@ -223,6 +323,15 @@ class CallCoordinator(
             repository.udpDiscovery.triggerBurst()
             repository.refreshHeartbeats()
         }
+    }
+
+    fun onAppResumed() {
+        if (!isLanStackRunning) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null) {
+            applyWifiProcessBindingIfNeeded(cm)
+        }
+        refreshNetwork()
     }
 
     fun connectFromDeepLink(rawUri: String, onCompleted: (Boolean, String?) -> Unit = { _, _ -> }) {
@@ -245,6 +354,7 @@ class CallCoordinator(
 
     fun shutdownApp(stopServiceToo: Boolean = true) {
         isLanStackRunning = false
+        unregisterConnectivityWatchers()
         groupAnnounceJob?.cancel()
         groupAnnounceJob = null
         stopRingtone()
@@ -374,21 +484,29 @@ class CallCoordinator(
             val id = repository.preferences.ensureDeviceIdentity()
             val myIp = NetworkUtils.getLocalLanIpAddress()
             _localIp.value = myIp
-            val sent = repository.signalingEngine.sendMessage(
-                peer.ipAddress,
-                peer.port,
-                SignalingMessage(
-                    type = if (isBabyFeed) SignalingType.BABY_STREAM_REQUEST else SignalingType.CALL_REQUEST,
-                    senderId = id.uuid,
-                    senderName = id.nickname,
-                    senderIp = myIp,
-                    senderPort = repository.signalingEngine.activePort.value,
-                    senderRole = id.role.name,
-                    callId = callId,
-                    isVideo = isVideo,
-                    isBabyMonitorFeed = isBabyFeed
-                )
+            val (liveIp, livePort) = repository.findBestLiveEndpoint(peer.deviceId, peer.ipAddress, peer.port)
+            activePeerIp = liveIp
+            activePeerPort = livePort
+            val requestMsg = SignalingMessage(
+                type = if (isBabyFeed) SignalingType.BABY_STREAM_REQUEST else SignalingType.CALL_REQUEST,
+                senderId = id.uuid,
+                senderName = id.nickname,
+                senderIp = myIp,
+                senderPort = repository.signalingEngine.activePort.value,
+                senderRole = id.role.name,
+                callId = callId,
+                isVideo = isVideo,
+                isBabyMonitorFeed = isBabyFeed
             )
+            var sent = repository.signalingEngine.sendMessage(liveIp, livePort, requestMsg)
+            if (!sent) {
+                repository.udpDiscovery.triggerBurst()
+                delay(280L)
+                val (retryIp, retryPort) = repository.findBestLiveEndpoint(peer.deviceId, liveIp, livePort)
+                activePeerIp = retryIp
+                activePeerPort = retryPort
+                sent = repository.signalingEngine.sendMessage(retryIp, retryPort, requestMsg)
+            }
             if (!sent) {
                 recordCallLog(
                     title = peer.nickname,
@@ -398,7 +516,12 @@ class CallCoordinator(
                     direction = "OUTGOING",
                     durationSec = 0L
                 )
-                _callState.value = CallState.Ended("Device unreachable at ${peer.ipAddress}:${peer.port}")
+                val reason = if (repository.signalingEngine.lastSendFailureReason == "AUTH_OR_CLOCK") {
+                    "Auth/PIN or clock mismatch ($activePeerIp:$activePeerPort)"
+                } else {
+                    "Device unreachable at $activePeerIp:$activePeerPort"
+                }
+                _callState.value = CallState.Ended(reason)
                 delay(1800)
                 if (_callState.value is CallState.Ended) _callState.value = CallState.Idle
             }
@@ -1321,6 +1444,42 @@ class CallCoordinator(
         _isBlackoutMode.value = enabled
     }
 
+    fun setBabyUseFrontCamera(useFront: Boolean) {
+        scope.launch {
+            repository.preferences.updateBabyConfig { it.copy(useFrontCamera = useFront) }
+            val hasActiveBabySession = isWebBabySession ||
+                (_callState.value as? CallState.Active)?.isBabyFeed == true ||
+                (_callState.value as? CallState.Connecting)?.isBabyFeed == true ||
+                (_isBabyStationArmed.value && (_callState.value is CallState.Active || _callState.value is CallState.Connecting))
+            if (hasActiveBabySession) {
+                webRtcManager.setCameraFacing(useFront) { actualFront ->
+                    _callState.update {
+                        (it as? CallState.Active)?.copy(isUsingFrontCamera = actualFront) ?: it
+                    }
+                }
+            }
+            broadcastBabyTelemetryImmediate(useFront)
+        }
+    }
+
+    fun toggleBabyStationCamera() {
+        setBabyUseFrontCamera(!babyConfig.value.useFrontCamera)
+    }
+
+    private fun broadcastBabyTelemetryImmediate(useFront: Boolean = babyConfig.value.useFrontCamera) {
+        val audio = cryDetector.telemetry.value
+        tvCastServer.broadcastToBabyViewers(
+            BabyPortalBroadcast(
+                type = "TELEMETRY",
+                motion = motionAnalyzer.motionLevel.value,
+                db = audio.decibelsDb,
+                label = audio.topLabel,
+                armed = _isBabyStationArmed.value,
+                cameraFacing = if (useFront) "FRONT" else "BACK"
+            )
+        )
+    }
+
     private fun startBabyStationAudioCryMonitor() {
         // Do not open AudioRecord if an active WebRTC session currently owns the mic
         if (_callState.value is CallState.Active || _callState.value is CallState.Connecting) return
@@ -1393,6 +1552,7 @@ class CallCoordinator(
                     db = cryDetector.telemetry.value.decibelsDb,
                     label = cryDetector.telemetry.value.topLabel,
                     armed = true,
+                    cameraFacing = if (babyConfig.value.useFrontCamera) "FRONT" else "BACK",
                     alertType = type.name,
                     message = message
                 )
@@ -1409,7 +1569,8 @@ class CallCoordinator(
                 cryDetector.soundThresholdDb = cfg.soundThresholdDb
                 cryDetector.cryDetectionEnabled = cfg.cryDetectionEnabled
                 cryDetector.cooldownMs = cfg.alertCooldownSec * 1000L
-                webRtcManager.setAutoNightVision(cfg.lowLightBoost)
+                val isBabyStream = _isBabyStationArmed.value || (_callState.value as? CallState.Active)?.isBabyFeed == true
+                webRtcManager.setAutoNightVision(isBabyStream && cfg.lowLightBoost)
             }
         }
     }
@@ -1421,6 +1582,23 @@ class CallCoordinator(
                     "TV_READY" -> webRtcManager.startTvVideoRelay()
                     "SDP_ANSWER" -> pkt.sdp?.let { webRtcManager.handleTvAnswer(it) }
                     "ICE_CANDIDATE" -> webRtcManager.handleTvIceCandidate(pkt)
+                }
+            }
+        }
+    }
+
+    private fun observeBabyWebCommands() {
+        scope.launch {
+            tvCastServer.babyCommands.collect { cmd ->
+                when (cmd.type) {
+                    "SWITCH_CAMERA" -> toggleBabyStationCamera()
+                    "SET_CAMERA" -> {
+                        when (cmd.camera?.uppercase()) {
+                            "FRONT" -> setBabyUseFrontCamera(true)
+                            "BACK" -> setBabyUseFrontCamera(false)
+                            else -> toggleBabyStationCamera()
+                        }
+                    }
                 }
             }
         }
@@ -1439,7 +1617,8 @@ class CallCoordinator(
                         motion = motionAnalyzer.motionLevel.value,
                         db = audio.decibelsDb,
                         label = audio.topLabel,
-                        armed = true
+                        armed = true,
+                        cameraFacing = if (babyConfig.value.useFrontCamera) "FRONT" else "BACK"
                     )
                 )
                 delay(1200L)
@@ -1478,14 +1657,18 @@ class CallCoordinator(
                             _callState.value = CallState.Connecting(callId, peer, isVideo = true, isBabyFeed = false)
 
                             val currentId = identity.value
+                            val cfg = babyConfig.value
                             webRtcManager.startSession(
                                 callbacks = createWebRtcCallbacks(callId, "web-baby", httpPort, isWebGuest = true),
                                 isVideo = true,
                                 startMicMuted = false,
                                 bandwidthMode = currentId.bandwidthMode,
-                                preferSpeaker = true
+                                preferSpeaker = true,
+                                allowAutoNightVision = cfg.lowLightBoost,
+                                preferFrontCamera = cfg.useFrontCamera
                             )
                             tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_ACCEPTED"))
+                            broadcastBabyTelemetryImmediate(cfg.useFrontCamera)
                         } else {
                             if (_callState.value !is CallState.Idle && _callState.value !is CallState.Ended) {
                                 tvCastServer.sendToWebGuest(WebPortalPacket(type = "WEB_REJECTED"))
@@ -1580,7 +1763,9 @@ class CallCoordinator(
             repository.signalingEngine.incomingMessages.collect { packet ->
                 try {
                     val msg = packet.message
-                    val peerIp = msg.senderIp.takeIf { it.isNotBlank() && it != "0.0.0.0" } ?: packet.remoteHost
+                    val peerIp = NetworkUtils.extractCleanIpv4(msg.senderIp)
+                        ?: NetworkUtils.extractCleanIpv4(packet.remoteHost)
+                        ?: packet.remoteHost
                     val peerPort = msg.senderPort.takeIf { it > 0 } ?: SignalingEngine.SIGNALING_PORT
 
                 val senderRole = runCatching { DeviceRole.valueOf(msg.senderRole) }
@@ -1661,6 +1846,14 @@ class CallCoordinator(
                                 webRtcManager.setVideoFilterMode(
                                     if (enable) VideoFilterMode.NIGHT_VISION else VideoFilterMode.NATURAL
                                 )
+                            }
+                            "SWITCH_CAMERA" -> toggleBabyStationCamera()
+                            "SET_CAMERA" -> {
+                                when (msg.commandValue?.uppercase()) {
+                                    "FRONT" -> setBabyUseFrontCamera(true)
+                                    "BACK" -> setBabyUseFrontCamera(false)
+                                    else -> toggleBabyStationCamera()
+                                }
                             }
                         }
                     }
@@ -1792,12 +1985,15 @@ class CallCoordinator(
         _callState.value = CallState.Connecting(callId, peer, isVideo = true, isBabyFeed = true)
 
         val currentIdentity = identity.value
+        val cfg = babyConfig.value
         webRtcManager.startSession(
             callbacks = createWebRtcCallbacks(callId, peerIp, peerPort),
             isVideo = true,
             startMicMuted = false, // Baby station streams nursery audio to parent
             bandwidthMode = currentIdentity.bandwidthMode,
-            preferSpeaker = true // Speaker ON so parent's Push-to-Talk soothing voice plays out loud
+            preferSpeaker = true, // Speaker ON so parent's Push-to-Talk soothing voice plays out loud
+            allowAutoNightVision = cfg.lowLightBoost,
+            preferFrontCamera = cfg.useFrontCamera
         )
 
         scope.launch {
@@ -1976,7 +2172,7 @@ class CallCoordinator(
                         isMicMuted = connecting.isBabyFeed || identity.value.tvModeEnabled,
                         isCameraEnabled = connecting.isVideo && !connecting.isBabyFeed,
                         isSpeakerOn = true,
-                        isUsingFrontCamera = true,
+                        isUsingFrontCamera = webRtcManager.isFrontFacingCamera(),
                         bandwidthMode = bw
                     )
                 }

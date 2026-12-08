@@ -583,6 +583,17 @@ class IntercomForegroundService : Service() {
                 if (micOnly.isSuccess) return true
             }
 
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val connectedOnly = runCatching {
+                    startForeground(
+                        NOTIF_ID_SERVICE,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                    )
+                }
+                if (connectedOnly.isSuccess) return true
+            }
+
             return runCatching {
                 startForeground(NOTIF_ID_SERVICE, notification)
             }.isSuccess

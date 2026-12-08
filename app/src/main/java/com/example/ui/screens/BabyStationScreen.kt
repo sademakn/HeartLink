@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import com.example.ui.icons.BatteryChargingFull
 import com.example.ui.icons.Brightness2
+import com.example.ui.icons.Cameraswitch
 import com.example.ui.icons.CenterFocusStrong
 import androidx.compose.material.icons.filled.Check
 import com.example.ui.icons.ChildCare
@@ -45,13 +46,16 @@ import com.example.ui.icons.Language
 import com.example.ui.icons.MusicNote
 import com.example.ui.icons.QrCode2
 import com.example.ui.icons.Shield
+import com.example.ui.icons.Videocam
 import com.example.ui.icons.VisibilityOff
 import com.example.ui.icons.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -122,6 +126,7 @@ fun BabyStationScreen(
     onArmStation: () -> Unit,
     onDisarmStation: () -> Unit,
     onSetBlackout: (Boolean) -> Unit,
+    onUseFrontCameraChange: (Boolean) -> Unit,
     onMotionSensitivityChange: (Float) -> Unit,
     onSoundThresholdChange: (Float) -> Unit,
     onCryDetectionToggle: (Boolean) -> Unit,
@@ -138,7 +143,13 @@ fun BabyStationScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val strings = LocalAppStrings.current
     val hasMediaPermissions = PermissionHelper.hasCoreMediaPermissions(context)
-    val shouldBindCameraX = isArmed && callState is CallState.Idle && hasMediaPermissions
+    var isTestingCamera by remember { mutableStateOf(false) }
+    LaunchedEffect(hasMediaPermissions, isArmed) {
+        if (!hasMediaPermissions || isArmed) {
+            isTestingCamera = false
+        }
+    }
+    val shouldBindCameraX = (isArmed || isTestingCamera) && callState is CallState.Idle && hasMediaPermissions
 
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var showBabyWebDialog by remember { mutableStateOf(false) }
@@ -157,8 +168,8 @@ fun BabyStationScreen(
         onDispose { analysisExecutor.shutdown() }
     }
 
-    // Bind CameraX Preview + Motion Analysis only while armed & not in active WebRTC stream
-    DisposableEffect(shouldBindCameraX) {
+    // Bind CameraX Preview + Motion Analysis while armed or testing cameras (when not in active WebRTC stream)
+    DisposableEffect(shouldBindCameraX, config.useFrontCamera) {
         if (!shouldBindCameraX) {
             boundCamera = null
             onDispose { }
@@ -183,7 +194,21 @@ fun BabyStationScreen(
                             setAnalyzer(analysisExecutor, motionAnalyzer)
                         }
 
-                    val selector = CameraSelector.DEFAULT_BACK_CAMERA
+                    val preferred = if (config.useFrontCamera) {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    }
+                    val fallback = if (config.useFrontCamera) {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    }
+                    val selector = when {
+                        runCatching { provider.hasCamera(preferred) }.getOrDefault(false) -> preferred
+                        runCatching { provider.hasCamera(fallback) }.getOrDefault(false) -> fallback
+                        else -> CameraSelector.DEFAULT_BACK_CAMERA
+                    }
                     val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
                     boundCamera = cam
                 }
@@ -374,6 +399,73 @@ fun BabyStationScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White.copy(alpha = 0.88f),
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.62f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = if (config.useFrontCamera) strings.babyFrontCameraLabel else strings.babyBackCameraLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+
+                                FilledTonalIconButton(
+                                    onClick = { onUseFrontCameraChange(!config.useFrontCamera) },
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = Color.Black.copy(alpha = 0.62f),
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(8.dp)
+                                        .testTag("baby_preview_flip_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Cameraswitch,
+                                        contentDescription = strings.switchCameraBtn
+                                    )
+                                }
+                            }
+                        }
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = !config.useFrontCamera,
+                                onClick = { onUseFrontCameraChange(false) },
+                                label = { Text(strings.babyBackCameraLabel, maxLines = 1, softWrap = false) },
+                                modifier = Modifier.testTag("baby_cam_back_chip")
+                            )
+                            FilterChip(
+                                selected = config.useFrontCamera,
+                                onClick = { onUseFrontCameraChange(true) },
+                                label = { Text(strings.babyFrontCameraLabel, maxLines = 1, softWrap = false) },
+                                modifier = Modifier.testTag("baby_cam_front_chip")
+                            )
+                            if (!isArmed && callState is CallState.Idle) {
+                                OutlinedButton(
+                                    onClick = { isTestingCamera = !isTestingCamera },
+                                    enabled = hasMediaPermissions,
+                                    modifier = Modifier.testTag("baby_test_camera_button")
+                                ) {
+                                    Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isTestingCamera) strings.stopCameraTestBtn else strings.testCameraBtn,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }

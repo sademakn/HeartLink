@@ -96,6 +96,9 @@ class CallUiAndScreenShareTest {
         assertTrue(fa.sectionNurseryOverview.isNotBlank())
         assertTrue(en.copyBtn.isNotBlank() && en.shareBtn.isNotBlank())
         assertTrue(fa.copyBtn.isNotBlank() && fa.shareBtn.isNotBlank())
+        assertTrue(en.callReliabilityTitle.isNotBlank() && fa.callReliabilityTitle.isNotBlank())
+        assertTrue(en.testCameraBtn.isNotBlank() && fa.testCameraBtn.isNotBlank())
+        assertTrue(en.switchCameraBtn.isNotBlank() && fa.switchCameraBtn.isNotBlank())
     }
 
     @Test

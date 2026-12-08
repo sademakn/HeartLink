@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -36,6 +37,33 @@ object NetworkUtils {
     )
 
     fun isValidIpv4(ip: String): Boolean = IPV4_REGEX.matches(ip.trim())
+
+    fun extractCleanIpv4(host: String?): String? {
+        if (host.isNullOrBlank()) return null
+        var clean = host.trim().trimStart('/')
+        if (clean.startsWith("[") && clean.endsWith("]") && clean.length > 2) {
+            clean = clean.substring(1, clean.length - 1)
+        }
+        val zoneIdx = clean.indexOf('%')
+        if (zoneIdx > 0) {
+            clean = clean.substring(0, zoneIdx)
+        }
+        if (clean.startsWith("::ffff:", ignoreCase = true)) {
+            clean = clean.substring(7)
+        }
+        return if (IPV4_REGEX.matches(clean) && clean != "0.0.0.0") clean else null
+    }
+
+    fun formatHostForUrl(host: String): String {
+        val cleanIpv4 = extractCleanIpv4(host)
+        if (cleanIpv4 != null) return cleanIpv4
+        val trimmed = host.trim().trimStart('/')
+        if (trimmed.contains(':') && !trimmed.startsWith("[")) {
+            val escaped = trimmed.replace("%", "%25")
+            return "[$escaped]"
+        }
+        return trimmed
+    }
 
     /**
      * Parses either `192.168.1.14` or `192.168.1.14:8990`.
@@ -148,6 +176,51 @@ object NetworkUtils {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
+    fun findBestWifiNetwork(cm: ConnectivityManager): Network? {
+        val active = cm.activeNetwork
+        val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+        if (active != null && activeCaps != null && (
+                activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                )
+        ) {
+            val activeHasIpv4 = cm.getLinkProperties(active)?.linkAddresses?.any {
+                it.address is Inet4Address && !it.address.isLoopbackAddress
+            } == true
+            if (activeHasIpv4) return active
+        }
+        @Suppress("DEPRECATION")
+        val networks = cm.allNetworks
+        var bestWifi: Network? = null
+        for (net in networks) {
+            val caps = cm.getNetworkCapabilities(net) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            ) {
+                val hasIpv4 = cm.getLinkProperties(net)?.linkAddresses?.any {
+                    it.address is Inet4Address && !it.address.isLoopbackAddress
+                } == true
+                if (hasIpv4) {
+                    return net
+                } else if (bestWifi == null) {
+                    bestWifi = net
+                }
+            }
+        }
+        return bestWifi
+    }
+
+    fun findWifiNetworkNeedingProcessBind(cm: ConnectivityManager): Pair<Network, Boolean>? {
+        val active = cm.activeNetwork
+        val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+        val activeIsWifiOrEth = activeCaps != null && (
+            activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            )
+        val chosen = findBestWifiNetwork(cm) ?: return null
+        return chosen to !activeIsWifiOrEth
+    }
+
     fun getAllLocalLanInterfaces(): List<LocalLanInterface> {
         return runCatching {
             val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
@@ -157,22 +230,26 @@ object NetworkUtils {
                 val name = intf.name.lowercase()
                 // Skip obvious cellular/VPN tun interfaces when looking for LAN/Hotspot adapters
                 if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp")) continue
-                val isAp = name.startsWith("ap") ||
+                val baseApName = name.startsWith("ap") ||
                     name.startsWith("swlan") ||
                     name.contains("softap") ||
-                    name.startsWith("rndis") ||
-                    name.startsWith("wlan1")
-                val priority = when {
-                    name.startsWith("wlan0") -> 0
-                    name.startsWith("wlan") && !isAp -> 1
-                    name.startsWith("eth") -> 2
-                    isAp -> 3
-                    else -> 4
-                }
+                    name.startsWith("rndis")
                 for (ifAddr in intf.interfaceAddresses) {
                     val addr = ifAddr.address
                     if (addr is Inet4Address && !addr.isLoopbackAddress && isPrivateOrLinkLocalLanIp(addr)) {
                         val ip = addr.hostAddress ?: continue
+                        val isHotspotSubnet = ip.startsWith("192.168.43.") ||
+                            ip.startsWith("192.168.49.") ||
+                            ip.startsWith("192.168.137.")
+                        // HyperOS Dual-Wi-Fi uses wlan1 as a secondary STA on normal router subnets
+                        val isAp = baseApName || isHotspotSubnet || (name.startsWith("wlan1") && isHotspotSubnet)
+                        val priority = when {
+                            name.startsWith("wlan0") && !isAp -> 0
+                            name.startsWith("wlan") && !isAp -> 1
+                            name.startsWith("eth") -> 2
+                            isAp -> 3
+                            else -> 4
+                        }
                         val bcast = ifAddr.broadcast?.hostAddress
                             ?: computeFallbackBroadcast(ip, ifAddr.networkPrefixLength.toInt())
                         results.add(
@@ -180,7 +257,7 @@ object NetworkUtils {
                                 interfaceName = intf.name,
                                 ipAddress = ip,
                                 broadcastAddress = bcast,
-                                isHotspotOrAp = isAp || ip.startsWith("192.168.43.") || ip.startsWith("192.168.137.")
+                                isHotspotOrAp = isAp
                             )
                         )
                     }

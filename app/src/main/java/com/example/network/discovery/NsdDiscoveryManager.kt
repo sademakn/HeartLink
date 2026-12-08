@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.util.Log
 import com.example.core.model.DeviceRole
 import com.example.core.model.PeerDevice
@@ -21,6 +22,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.util.concurrent.Executor
 
 class NsdDiscoveryManager(
     private val context: Context
@@ -31,6 +35,19 @@ class NsdDiscoveryManager(
         const val DEFAULT_PORT = 8989
         private const val DISCOVERY_WINDOW_MS = 20_000L
         private const val DISCOVERY_COOLDOWN_MS = 90_000L
+
+        internal fun selectPreferredIpv4Host(
+            addresses: List<InetAddress>,
+            fallbackHost: InetAddress? = null
+        ): String? {
+            val combined = if (fallbackHost != null) addresses + fallbackHost else addresses
+            val ipv4Candidates = combined
+                .filterIsInstance<Inet4Address>()
+                .filter { !it.isLoopbackAddress }
+            val preferred = ipv4Candidates.firstOrNull { it.isSiteLocalAddress }
+                ?: ipv4Candidates.firstOrNull()
+            return preferred?.hostAddress?.let { NetworkUtils.extractCleanIpv4(it) }
+        }
     }
 
     private val nsdManager: NsdManager? =
@@ -243,29 +260,30 @@ class NsdDiscoveryManager(
         }
     }
 
-    @Suppress("DEPRECATION")
     private suspend fun resolveSingleService(service: NsdServiceInfo) {
         val manager = nsdManager ?: return
-        val deferred = CompletableDeferred<NsdServiceInfo?>()
-        val listener = object : NsdManager.ResolveListener {
-            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                Log.w(TAG, "NSD resolve failed for ${serviceInfo.serviceName}: $errorCode")
-                deferred.complete(null)
-            }
+        val resolved: NsdServiceInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            resolveViaServiceInfoCallback(manager, service)
+        } else {
+            resolveViaLegacyApi(manager, service)
+        }
+        resolved ?: return
 
-            override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                deferred.complete(serviceInfo)
-            }
+        @Suppress("DEPRECATION")
+        val legacyHost = resolved.host
+        val hostAddresses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            resolved.hostAddresses
+        } else {
+            emptyList()
+        }
+        val host = selectPreferredIpv4Host(hostAddresses, legacyHost) ?: run {
+            Log.w(
+                TAG,
+                "Skipping NSD service ${resolved.serviceName}: no IPv4 address (legacyHost=${legacyHost?.hostAddress})"
+            )
+            return
         }
 
-        runCatching {
-            manager.resolveService(service, listener)
-        }.onFailure {
-            deferred.complete(null)
-        }
-
-        val resolved = withTimeoutOrNull(4000L) { deferred.await() } ?: return
-        val host = resolved.host?.hostAddress ?: return
         val attrs = resolved.attributes
         val uuidBytes = attrs["uuid"]
         val uuid = uuidBytes?.decodeToString()?.takeIf { it.isNotBlank() } ?: host
@@ -289,5 +307,70 @@ class NsdDiscoveryManager(
         )
         _discoveredPeers.update { current -> current + (uuid to peer) }
         Log.d(TAG, "Resolved LAN peer: $name @ $host:${peer.port} ($role)")
+    }
+
+    private suspend fun resolveViaServiceInfoCallback(
+        manager: NsdManager,
+        service: NsdServiceInfo
+    ): NsdServiceInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        val deferred = CompletableDeferred<NsdServiceInfo?>()
+        var latestCandidate: NsdServiceInfo? = null
+        val callback = object : NsdManager.ServiceInfoCallback {
+            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                Log.w(TAG, "ServiceInfoCallback registration failed for ${service.serviceName}: $errorCode")
+                deferred.complete(null)
+            }
+
+            override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
+                latestCandidate = serviceInfo
+                @Suppress("DEPRECATION")
+                val ipv4 = selectPreferredIpv4Host(serviceInfo.hostAddresses, serviceInfo.host)
+                if (ipv4 != null && !deferred.isCompleted) {
+                    deferred.complete(serviceInfo)
+                }
+            }
+
+            override fun onServiceLost() {
+                if (!deferred.isCompleted) deferred.complete(null)
+            }
+
+            override fun onServiceInfoCallbackUnregistered() = Unit
+        }
+        val executor = Executor { runnable -> scope.launch { runnable.run() } }
+        return try {
+            runCatching {
+                manager.registerServiceInfoCallback(service, executor, callback)
+            }.onFailure {
+                deferred.complete(null)
+            }
+            withTimeoutOrNull(4000L) { deferred.await() } ?: latestCandidate
+        } finally {
+            runCatching { manager.unregisterServiceInfoCallback(callback) }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun resolveViaLegacyApi(
+        manager: NsdManager,
+        service: NsdServiceInfo
+    ): NsdServiceInfo? {
+        val deferred = CompletableDeferred<NsdServiceInfo?>()
+        val listener = object : NsdManager.ResolveListener {
+            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                Log.w(TAG, "NSD resolve failed for ${serviceInfo.serviceName}: $errorCode")
+                deferred.complete(null)
+            }
+
+            override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                deferred.complete(serviceInfo)
+            }
+        }
+        runCatching {
+            manager.resolveService(service, listener)
+        }.onFailure {
+            deferred.complete(null)
+        }
+        return withTimeoutOrNull(4000L) { deferred.await() }
     }
 }

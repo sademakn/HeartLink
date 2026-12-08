@@ -32,22 +32,22 @@ enum class BandwidthMode(
         label = "HD 720p",
         width = 1280,
         height = 720,
-        fps = 24,
-        maxBitrateBps = 1_500_000
+        fps = 30,
+        maxBitrateBps = 3_500_000
     ),
     BALANCED_480P(
         label = "Balanced 480p",
         width = 640,
         height = 480,
-        fps = 20,
-        maxBitrateBps = 1_100_000
+        fps = 30,
+        maxBitrateBps = 2_000_000
     ),
     LOW_BANDWIDTH_AUDIO_PRIORITY(
         label = "Low Bandwidth (Audio Priority)",
         width = 320,
         height = 240,
-        fps = 12,
-        maxBitrateBps = 180_000
+        fps = 15,
+        maxBitrateBps = 350_000
     )
 }
 

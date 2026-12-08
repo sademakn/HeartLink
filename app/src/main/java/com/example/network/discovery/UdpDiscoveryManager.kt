@@ -34,6 +34,12 @@ data class UdpDiscoveryBeacon(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+@JsonClass(generateAdapter = true)
+data class UdpSignalingEnvelope(
+    val magic: String = "HEARTHLINK_SIG_V1",
+    val payloadJson: String
+)
+
 /**
  * Complementary UDP Broadcast & Peer Gossip discovery engine.
  * Works reliably on Android Mobile Hotspots (where mDNS/NSD often fails on host devices)
@@ -47,11 +53,20 @@ class UdpDiscoveryManager {
         private const val BEACON_INTERVAL_MS = 18_000L
         private const val STALE_PEER_MS = 48_000L
         private const val EXPIRY_CHECK_INTERVAL_MS = 20_000L
+        private const val MAX_UDP_PACKET_BYTES = 32_768
+        const val MAGIC_SIGNALING = "HEARTHLINK_SIG_V1"
     }
 
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val adapter = moshi.adapter(UdpDiscoveryBeacon::class.java)
+    private val sigEnvelopeAdapter = moshi.adapter(UdpSignalingEnvelope::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    var onSignalingPacketReceived: ((payloadJson: String, remoteIp: String) -> Unit)? = null
+
+    @Volatile
+    var udpSocketBinder: ((DatagramSocket) -> Unit)? = null
 
     private var listenerJob: Job? = null
     private var broadcasterJob: Job? = null
@@ -99,6 +114,32 @@ class UdpDiscoveryManager {
         scope.launch {
             sendBeaconOnce()
         }
+    }
+
+    fun sendUnicastSignaling(
+        targetIp: String,
+        payloadJson: String,
+        port: Int = UDP_DISCOVERY_PORT
+    ): Boolean {
+        val cleanIp = NetworkUtils.extractCleanIpv4(targetIp) ?: return false
+        val envelopeBytes = sigEnvelopeAdapter.toJson(
+            UdpSignalingEnvelope(payloadJson = payloadJson)
+        ).toByteArray(Charsets.UTF_8)
+        if (envelopeBytes.size > MAX_UDP_PACKET_BYTES) {
+            Log.w(TAG, "UDP signaling packet too large (${envelopeBytes.size} bytes) for $cleanIp")
+            return false
+        }
+        return runCatching {
+            DatagramSocket().use { sock ->
+                udpSocketBinder?.invoke(sock)
+                val addr = InetAddress.getByName(cleanIp)
+                val pkt = DatagramPacket(envelopeBytes, envelopeBytes.size, addr, port)
+                sock.send(pkt)
+            }
+            true
+        }.onFailure {
+            Log.w(TAG, "UDP unicast signaling send failed to $cleanIp:$port -> ${it.message}")
+        }.getOrDefault(false)
     }
 
     /**
@@ -153,14 +194,23 @@ class UdpDiscoveryManager {
                 return@launch
             }
             listenSocket = socket
-            val buffer = ByteArray(4096)
+            val buffer = ByteArray(MAX_UDP_PACKET_BYTES)
             while (isActive && !socket.isClosed) {
                 try {
                     val packet = DatagramPacket(buffer, buffer.size)
                     socket.receive(packet)
-                    val remoteIp = packet.address?.hostAddress ?: continue
+                    val remoteIp = NetworkUtils.extractCleanIpv4(packet.address?.hostAddress)
+                        ?: packet.address?.hostAddress
+                        ?: continue
                     val raw = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                    if (raw.length > 4096) continue
+                    if (raw.length > MAX_UDP_PACKET_BYTES) continue
+                    if (raw.contains(MAGIC_SIGNALING)) {
+                        val envelope = runCatching { sigEnvelopeAdapter.fromJson(raw) }.getOrNull()
+                        if (envelope != null && envelope.magic == MAGIC_SIGNALING && envelope.payloadJson.isNotBlank()) {
+                            onSignalingPacketReceived?.invoke(envelope.payloadJson, remoteIp)
+                            continue
+                        }
+                    }
                     val beacon = runCatching { adapter.fromJson(raw) }.getOrNull() ?: continue
                     if (beacon.magic != "HEARTHLINK_V1" || beacon.deviceId == localUuid) continue
 
@@ -247,6 +297,7 @@ class UdpDiscoveryManager {
         runCatching {
             DatagramSocket().use { sendSocket ->
                 sendSocket.broadcast = true
+                udpSocketBinder?.invoke(sendSocket)
                 for (iface in interfaces) {
                     val beacon = UdpDiscoveryBeacon(
                         deviceId = uuid,

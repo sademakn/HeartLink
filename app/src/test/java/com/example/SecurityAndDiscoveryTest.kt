@@ -1,13 +1,24 @@
 package com.example
 
+import com.example.core.model.BandwidthMode
+import com.example.core.model.DeviceRole
+import com.example.core.model.PeerDevice
 import com.example.core.model.SignalingMessage
 import com.example.core.model.SignalingType
+import com.example.data.repository.mergeDiscoveredPeerMaps
 import com.example.network.discovery.NetworkUtils
+import com.example.network.discovery.NsdDiscoveryManager
 import com.example.network.security.LanSecurityManager
+import com.example.network.signaling.SignalingEngine
 import com.example.network.transfer.LanTransferEngine
 import com.example.network.tv.WebPortalHtml
 import com.example.webrtc.LanWebRtcManager
+import com.example.webrtc.SdpLatencyTuner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.InetAddress
 import java.security.MessageDigest
 import kotlin.io.path.createTempDirectory
 import kotlin.random.Random
@@ -189,6 +201,9 @@ class SecurityAndDiscoveryTest {
         assertTrue(babyHtml.contains("controls-hidden"))
         assertTrue(babyHtml.contains("toggleStageOverlay"))
         assertTrue(babyHtml.contains("toggleBabyFullscreen"))
+        assertTrue(babyHtml.contains("btnSwitchBabyCam"))
+        assertTrue(babyHtml.contains("camFacingBadge"))
+        assertTrue(babyHtml.contains("SWITCH_CAMERA"))
         assertTrue(babyHtml.contains("tokenQs"))
         assertTrue(babyHtml.contains("/baby-ws"))
 
@@ -307,5 +322,215 @@ class SecurityAndDiscoveryTest {
             server.stopServer()
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun nsdSelectsIpv4OverIpv6AndDropsIpv6OnlyRecords() {
+        val ipv6Only = InetAddress.getByName("fe80::1a2b:3c4d:5e6f:7081")
+        val ipv4Lan = InetAddress.getByName("192.168.1.45")
+        val loopbackV4 = InetAddress.getByName("127.0.0.1")
+
+        assertEquals(
+            "192.168.1.45",
+            NsdDiscoveryManager.selectPreferredIpv4Host(listOf(ipv6Only, loopbackV4, ipv4Lan), ipv6Only)
+        )
+        assertEquals(
+            "192.168.1.45",
+            NsdDiscoveryManager.selectPreferredIpv4Host(listOf(ipv6Only), ipv4Lan)
+        )
+        assertNull(
+            NsdDiscoveryManager.selectPreferredIpv4Host(listOf(ipv6Only), ipv6Only)
+        )
+    }
+
+    @Test
+    fun mergeDiscoveredPeerMapsPreventsIpv6PoisoningAndHonorsFreshness() {
+        val udpPeer = PeerDevice(
+            deviceId = "poco-m7",
+            nickname = "Poco M7",
+            ipAddress = "192.168.1.22",
+            port = 8989,
+            role = DeviceRole.INTERCOM,
+            isSaved = false,
+            isOnline = true,
+            lastSeenAt = 2_000L
+        )
+        val poisonedNsd = udpPeer.copy(
+            ipAddress = "fe80::1234:5678:9abc:def0%wlan0",
+            lastSeenAt = 5_000L
+        )
+        val mergedPoison = mergeDiscoveredPeerMaps(
+            nsdMap = mapOf("poco-m7" to poisonedNsd),
+            udpMap = mapOf("poco-m7" to udpPeer)
+        )
+        assertEquals("192.168.1.22", mergedPoison["poco-m7"]?.ipAddress)
+
+        val newerNsd = udpPeer.copy(ipAddress = "192.168.1.33", lastSeenAt = 9_000L)
+        val mergedNewer = mergeDiscoveredPeerMaps(
+            nsdMap = mapOf("poco-m7" to newerNsd),
+            udpMap = mapOf("poco-m7" to udpPeer)
+        )
+        assertEquals("192.168.1.33", mergedNewer["poco-m7"]?.ipAddress)
+    }
+
+    @Test
+    fun networkUtilsNormalizesIpv4MappedIpv6AndFormatsUrlsSafely() {
+        assertEquals("192.168.1.18", NetworkUtils.extractCleanIpv4("::ffff:192.168.1.18"))
+        assertEquals("192.168.1.18", NetworkUtils.extractCleanIpv4("[192.168.1.18]"))
+        assertNull(NetworkUtils.extractCleanIpv4("fe80::1234%wlan0"))
+        assertNull(NetworkUtils.extractCleanIpv4("0.0.0.0"))
+        assertEquals("192.168.1.18", NetworkUtils.formatHostForUrl("::ffff:192.168.1.18"))
+        assertEquals("[fe80::1%25wlan0]", NetworkUtils.formatHostForUrl("fe80::1%wlan0"))
+    }
+
+    @Test
+    fun signalingEngineDeliversCallAndChatViaHttpFallbackAndWebSocketOnLoopback() = runBlocking {
+        val receiver = SignalingEngine(LanSecurityManager(initialPasscode = "1234"))
+        val sender = SignalingEngine(LanSecurityManager(initialPasscode = "1234"))
+        val boundDeferred = kotlinx.coroutines.CompletableDeferred<Int>()
+        receiver.startServer(port = 19890) { boundPort ->
+            boundDeferred.complete(boundPort)
+        }
+        try {
+            val port = withTimeoutOrNull(5000L) { boundDeferred.await() }
+            assertNotNull("Server should bind on loopback", port)
+            val boundPort = port!!
+            assertTrue(receiver.pingPeer("127.0.0.1", boundPort))
+
+            val callWaiter = kotlinx.coroutines.CompletableDeferred<SignalingMessage>()
+            val collector = launch {
+                val pkt = receiver.incomingMessages.first { it.message.type == SignalingType.CALL_REQUEST }
+                callWaiter.complete(pkt.message)
+            }
+            delay(80)
+            val callOk = sender.sendMessage(
+                targetIp = "127.0.0.1",
+                targetPort = boundPort,
+                message = SignalingMessage(
+                    type = SignalingType.CALL_REQUEST,
+                    senderId = "poco-1",
+                    senderName = "Poco M7",
+                    senderIp = "127.0.0.1",
+                    senderPort = 8989,
+                    callId = "call-http-1",
+                    isVideo = true
+                )
+            )
+            assertTrue("CALL_REQUEST via HTTP /signal should succeed", callOk)
+            val receivedCall = withTimeoutOrNull(3000L) { callWaiter.await() }
+            assertEquals("call-http-1", receivedCall?.callId)
+            collector.cancel()
+
+            val chatWaiter = kotlinx.coroutines.CompletableDeferred<SignalingMessage>()
+            val chatCollector = launch {
+                val pkt = receiver.incomingMessages.first { it.message.type == SignalingType.CHAT_MESSAGE }
+                chatWaiter.complete(pkt.message)
+            }
+            delay(50)
+            val chatOk = sender.sendMessage(
+                targetIp = "127.0.0.1",
+                targetPort = boundPort,
+                message = SignalingMessage(
+                    type = SignalingType.CHAT_MESSAGE,
+                    senderId = "poco-1",
+                    senderName = "Poco M7",
+                    senderIp = "127.0.0.1",
+                    senderPort = 8989,
+                    messageId = "msg-1",
+                    chatText = "Salam"
+                )
+            )
+            assertTrue("CHAT_MESSAGE via HTTP /signal should succeed", chatOk)
+            val receivedChat = withTimeoutOrNull(3000L) { chatWaiter.await() }
+            assertEquals("Salam", receivedChat?.chatText)
+            chatCollector.cancel()
+        } finally {
+            receiver.stopServer()
+            sender.stopServer()
+        }
+    }
+
+    @Test
+    fun sdpLatencyTunerPrioritizesH264AndTunesLanBitrateAndOpus() {
+        val sampleSdp = listOf(
+            "v=0",
+            "o=- 12345 2 IN IP4 127.0.0.1",
+            "s=-",
+            "t=0 0",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111 0",
+            "c=IN IP4 192.168.1.10",
+            "a=rtpmap:111 opus/48000/2",
+            "a=fmtp:111 minptime=20;useinbandfec=1",
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 102 103",
+            "c=IN IP4 192.168.1.10",
+            "a=rtpmap:96 VP8/90000",
+            "a=rtpmap:97 rtx/90000",
+            "a=fmtp:97 apt=96",
+            "a=rtpmap:98 VP9/90000",
+            "a=rtpmap:99 rtx/90000",
+            "a=fmtp:99 apt=98",
+            "a=rtpmap:102 H264/90000",
+            "a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+            "a=rtpmap:103 rtx/90000",
+            "a=fmtp:103 apt=102"
+        ).joinToString("\r\n") + "\r\n"
+
+        val tuned = SdpLatencyTuner.optimizeForLanLowLatency(
+            sdp = sampleSdp,
+            targetVideoMaxBitrateBps = BandwidthMode.STANDARD_720P.maxBitrateBps
+        )
+        val lines = tuned.split("\r\n")
+        val mVideo = lines.first { it.startsWith("m=video ") }
+        assertEquals("m=video 9 UDP/TLS/RTP/SAVPF 102 103 96 97 98 99", mVideo)
+        assertTrue(lines.contains("b=AS:3500"))
+        assertTrue(lines.any { it.startsWith("a=fmtp:111 ") && it.contains("minptime=10") })
+        assertTrue(lines.any { it.startsWith("a=fmtp:102 ") && it.contains("x-google-start-bitrate=2800") && it.contains("x-google-max-bitrate=3500") })
+        assertTrue(lines.any { it.startsWith("a=fmtp:96 ") && it.contains("x-google-start-bitrate=2800") })
+        assertEquals(30, BandwidthMode.STANDARD_720P.fps)
+        assertEquals(30, BandwidthMode.BALANCED_480P.fps)
+    }
+
+    @Test
+    fun signalingEngineFallsBackToUdpSignalingAndRejectsReplayOrWrongPin() = runBlocking {
+        val sender = SignalingEngine(LanSecurityManager(initialPasscode = "4829"))
+        val receiver = SignalingEngine(LanSecurityManager(initialPasscode = "4829"))
+        val wrongPinReceiver = SignalingEngine(LanSecurityManager(initialPasscode = "0000"))
+
+        var capturedSignedJson: String? = null
+        sender.udpSignalingSender = { _, rawJson ->
+            capturedSignedJson = rawJson
+            true
+        }
+
+        val delivered = sender.sendMessage(
+            targetIp = "127.0.0.1",
+            targetPort = 19997,
+            message = SignalingMessage(
+                type = SignalingType.CALL_REQUEST,
+                senderId = "poco-m7-1",
+                senderName = "Poco M7",
+                senderIp = "127.0.0.1",
+                senderPort = 8989,
+                callId = "udp-call-1",
+                isVideo = true
+            )
+        )
+        assertTrue("Call request should succeed via UDP relay fallback when TCP 19997 refuses", delivered)
+        val rawJson = capturedSignedJson
+        assertNotNull("Signed payload should be handed to udpSignalingSender", rawJson)
+
+        val waiter = kotlinx.coroutines.CompletableDeferred<SignalingMessage>()
+        val collector = launch {
+            val pkt = receiver.incomingMessages.first { it.message.type == SignalingType.CALL_REQUEST }
+            waiter.complete(pkt.message)
+        }
+        delay(40)
+        assertTrue(receiver.ingestExternalSignalingJson(rawJson!!, "192.168.1.44"))
+        val received = withTimeoutOrNull(2000L) { waiter.await() }
+        assertEquals("udp-call-1", received?.callId)
+        collector.cancel()
+
+        assertFalse("Duplicate UDP signaling packet must be rejected as replay", receiver.ingestExternalSignalingJson(rawJson, "192.168.1.44"))
+        assertFalse("Wrong PIN receiver must reject UDP signaling packet", wrongPinReceiver.ingestExternalSignalingJson(rawJson, "192.168.1.44"))
     }
 }
